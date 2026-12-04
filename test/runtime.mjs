@@ -15,7 +15,7 @@ let child,
   logs = "";
 let bridgeEnabled = false,
   discordEnabled = false,
-  extraVars = [];
+  extraVars = ["--var", "ALLOW_PI_STORE_UPGRADE:false"];
 const bridgeToken = "test-bridge-" + crypto.randomUUID();
 const discordToken = "test-discord-" + crypto.randomUUID();
 const discordBinding = {
@@ -1225,14 +1225,14 @@ try {
   for (const file of piStores) setPiSchemaVersion(file, 1);
   await start();
   await api("state", undefined, { status: 500 });
-  assert.match(logs, /PiStoreUpgradeRefused|ALLOW_PI_STORE_UPGRADE/);
+  assert.match(logs, /PiStoreUpgradeRefused/);
   await stop();
   for (const file of piStores) assert.equal(piSchemaVersion(file), 1);
   extraVars = ["--var", "ALLOW_PI_STORE_UPGRADE:true"];
   await start();
   assert.deepEqual((await api("state")).history, historyBeforeGuard);
   await stop();
-  extraVars = [];
+  extraVars = ["--var", "ALLOW_PI_STORE_UPGRADE:false"];
   for (const file of piStores) assert.equal(piSchemaVersion(file), 2);
   await start();
   assert.deepEqual((await api("state")).history, historyBeforeGuard);
