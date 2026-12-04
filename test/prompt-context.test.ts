@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Type, type Message, type SystemMessage } from "@earendil-works/pi-ai";
+import type { Message, SystemMessage } from "@earendil-works/pi-ai";
+import { int, obj } from "@earendil-works/pi-schema";
 import {
   normalizeContext,
   getCurrentSystemMessage,
@@ -34,7 +35,7 @@ const instructions = {
 const tool = {
   name: "memory_zoom",
   description: "Inspect exact originals.",
-  parameters: Type.Object({ id: Type.Integer() }),
+  parameters: obj({ id: int() }, { open: true }),
 };
 const input = (): Message[] => [
   {

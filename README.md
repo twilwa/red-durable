@@ -4,6 +4,12 @@ A personal, persistent AI companion built on Pi Durable and Cloudflare Durable O
 
 **Status: locally tested development prototype. Not deployed, signed in, or production-certified.** The subscription bridge has been tested using simulated model responses; no live subscription inference has been claimed. The optional Cloudflare Container target is an explicitly disabled integration scaffold.
 
+> **One-way store upgrade.** This build runs Pi Durable 1.6.1. Opening a store
+> written by an earlier Red build (Pi 1.3.0) migrates it, and the earlier build
+> can never open it again. Such a store is refused until the owner backs it up
+> and sets `ALLOW_PI_STORE_UPGRADE="true"`. See
+> [Upgrading an existing store](#upgrading-an-existing-store).
+
 ## Architecture
 
 ```text
@@ -75,6 +81,27 @@ No test signs in, invokes a paid model, or deploys resources. `build` is a Wrang
 Some restricted Linux hosts cannot enumerate network interfaces. For that specific test-host limitation, use `TEST_LOOPBACK_ONLY=true npm run test:runtime`; the test helper declares only the loopback interface for Wrangler and binds locally. This is not required on a normal workstation.
 
 For an authenticated local UI, copy `.dev.vars.example` to `.dev.vars` and privately fill two **different**, random credentials of at least 32 characters. Blank values intentionally fail closed. The owner token stays in the browser tab's memory rather than persistent browser storage. Never paste credentials into chat or commit them. Without a subscription bridge, model execution remains unavailable; local tests remain runnable.
+
+## Upgrading an existing store
+
+Red's conversation lives in Pi's tables inside the session's Durable Object
+storage. For `npm run dev` that is the project's `.wrangler/state` directory.
+This build uses Pi Durable 1.6.1; earlier builds used 1.3.0. When 1.6.1 opens a
+1.3.0 store it rebuilds the task table and rewrites in-flight tasks, and 1.3.0
+cannot open the result. There is no downgrade path.
+
+So this build refuses a store written by the 1.3.0 build. The session's requests
+fail with `PiStoreUpgradeRefused` in the Wrangler log, and the store is not
+touched. To upgrade on purpose:
+
+1. Stop `npm run dev` and copy `.wrangler/state` somewhere safe. That copy is
+   the only way back to the earlier build.
+2. Add `ALLOW_PI_STORE_UPGRADE="true"` to `.dev.vars` (or the deployment's
+   variables) and start again. The first request migrates the store.
+3. Remove the setting afterwards. A migrated store opens without it.
+
+New sessions and stores already migrated never need the setting. See
+[VALIDATION.md](docs/VALIDATION.md) for what migrates and how it was tested.
 
 ## Connect providers in the local UI
 
