@@ -430,3 +430,137 @@ Requested output tokens are planning reservations, not a provider-enforced cap.
 Reported output exceeding that allowance halts future work; already spent tokens
 are not reversed. No live provider/account access, automatic activation, deployment
 or browser visual pass was performed or claimed.
+
+## Pi Durable 1.6.1 upgrade checkpoint — 2026-12-04
+
+**One-way.** Opening an existing store with this build migrates it, and no
+earlier Red build can open it again. A store written by the earlier Pi 1.3.0
+build is refused unless the owner sets `ALLOW_PI_STORE_UPGRADE="true"` (see
+below). Back up the local state before setting it.
+
+Updated `agents` from 0.28.0 to exact 0.34.1, and Pi Durable, Pi AI and Chord
+from 1.3.0 to exact 1.6.1, with the lockfile regenerated. npm publish dates were
+checked on 2026-12-04. This is the newest pair at least seven days old: agents
+0.34.1 (25 November) declares `~1.6.1` for every Pi package. Pi 1.7.0 was
+published on 27 November at 16:59 UTC, under seven days before this check, and no
+agents release accepts it: agents 0.35.0 (published today) requires `~1.8.0`.
+
+Changes the upgrade forced:
+
+- `@earendil-works/pi-schema` 1.6.1 is now a direct exact pin. Pi AI no longer
+  exports TypeBox's `Type`, and agents 0.34.1 lists pi-schema as a Pi peer. Red's
+  tool schemas are built with pi-schema's `obj(..., { open: true })`, which
+  accepts the same arguments as the TypeBox objects did. The JSON differs only in
+  key order (`required` after `properties`), and `behavior_call.args` is
+  `additionalProperties: {}` instead of `patternProperties: { "^.*$": {} }`.
+  The tool declarations are model-visible, so the first request after upgrade
+  writes a new prompt-cache prefix.
+- The Pi harness factory passes agents' `onWake` to `Harness.open`, so the
+  object can hibernate while Pi tasks sleep (retry backoffs, deferred-response
+  polls) and wakes on its alarm. Without it agents 0.34.1 logs a warning.
+- Lockfile moves inside the Pi/agents dependency trees only: Pi Code Mode and Pi
+  Telemetry 1.6.1, `@modelcontextprotocol/client`/`core` 2.4.0 (agents' peer),
+  `openai` 7.59.0 and `@google/genai` 3.6.1 (Pi AI's dependencies), and
+  `@opentelemetry/api` 1.10.0. The MCP server/SDK, Express and TypeBox packages
+  left the tree because nothing requires them any more. `@cloudflare/codemode`
+  (0.5.3), Wrangler, workerd, Vitest and workers-types are unchanged.
+
+What migrates when this build opens an older store:
+
+- Pi's SQLite schema goes from version 1 to 2 (the task table is rebuilt to allow
+  `sleeping`). Pi 1.3.0 refuses a version 2 store.
+- Live `pi.tool` tasks become version 4 and `pi.generation` tasks version 3.
+  Any Pi below 1.6 blocks these tasks (`task_too_old`), so it cannot run their
+  tool calls or model requests.
+- `pi.live` documents are rewritten at version 3 on their next commit.
+
+Behavior changes on Red's paths, from the Pi 1.4–1.6 and agents 0.29–0.34
+changelogs:
+
+- A model request in flight when the host dies is not resent on open. It counts
+  as a failed attempt under the retry policy; with no retry left the run ends
+  `interrupted` and its inputs settle unanswered. A deferred poll in flight polls
+  the same response again.
+- A task cut off by five restarts in a row ends with a visible `restart_limit`
+  result instead of retrying forever.
+- Retry backoffs and deferred polls sleep instead of holding the object awake.
+  An armed experiment is still interrupted by any object reconstruction, which
+  hibernation can now cause during such a sleep.
+- A failed request through agents' Lifecycle returns a generic 500 without the
+  error's stack. The full error is still logged.
+- Sleep, signal, parking-tool and `onYield`/`afterTools` task APIs are new in
+  this range. Red uses none of them.
+
+Upgrade guard: Red's constructor reads `pi_durable_schema` before anything can
+open Pi. A store below version 2, or with a missing or non-integer version, is
+refused with `PiStoreUpgradeRefused` unless
+the deployment sets `ALLOW_PI_STORE_UPGRADE="true"`. This is a deploy-time
+environment setting; no model, tool or bridge route can set it. A new object (no
+Pi store) and an already migrated store open without it. Schema version 1 covers
+Pi 1.0 to 1.3. Pi 1.4 and 1.5 stores, which Red never shipped, record version 2
+and are not distinguished from 1.6 stores.
+
+Upgrade/recovery coverage, synthetic fixtures only:
+
+- A new fixture captured from the real 1.3.0 harness by killing its process mid-run
+  (`test/fixtures/pi-durable-1.3.0.json`, with its generator). It uses Red's `pi_`
+  table prefix and holds a generation waiting on its tools, an unsafe call
+  interrupted after intent, and a second call never started. The model is pi-ai's
+  faux provider, labelled `fixture`. On 1.6.1 the interrupted call fails as
+  `interrupted` without running, the never-started call runs once, one model
+  request finishes the run, and the original user and assistant entries survive.
+  The schema reaches version 2. A second close/reopen repeats no tool call and no
+  model request.
+- The 1.1.0 fixture test now runs against 1.6.1 and still passes: both tasks
+  migrate to `pi.tool` v4, only the never-started call runs, and reopen repeats
+  nothing.
+- The guard's tests use real SQLite files. A 1.3.0 store is refused and left
+  unchanged: every table's schema and every row compare equal before and
+  after. A corrupt (non-integer) or missing version is also refused. With the
+  setting, the real 1.6.1 open migrates it, and afterwards the store opens without
+  the setting. A store without Pi tables opens.
+- Real workerd covers the wiring. After the existing suite, the test stops workerd,
+  sets the persisted session's Pi schema back to version 1, and restarts. The
+  owner API returns 500 and the store stays at version 1. A restart with the
+  setting serves the same history and migrates the store to version 2, and a
+  restart without the setting still works. With the constructor guard removed,
+  this checkpoint fails.
+- Manual reproduction against the real old build (scratch copy of the previous
+  commit, not a committed test, because it needs the 1.3.0 install). The old build
+  ran under `wrangler dev` with default persistence and its store landed in
+  `.wrangler/state/v3/do/red-durable-RedAgent/`, with `pi_durable_schema` at
+  version 1. One synthetic turn completed through the mock bridge. A second turn
+  was left mid-inference with its bridge job leased, and the old build was stopped.
+  On a copy of that state the new build without the setting returned 500 and
+  logged `PiStoreUpgradeRefused`. Afterwards `sqlite_master` and every table's
+  row count were identical to the old build's. On a second copy with the setting,
+  the history was identical. The bridge then delivered the original leased job's
+  result with its original lease token, and the turn finished without a new
+  conversation inference job. The schema reached version 2. The only change to
+  `sqlite_master` was the rebuilt `pi_tasks`; agents' tables were unchanged. A
+  restart without the setting kept the same history, left nothing pending and
+  queued only a memory-summary job. The old build pointed at the migrated copy
+  returned 500 with "Durable SQLite schema version 2 is newer than supported
+  version 1".
+
+Verified locally:
+
+- Prettier, both TypeScript checks and the Wrangler dry-run bundle (5052.32 KiB
+  raw / 972.36 KiB gzip).
+- 349 automated tests: 333 Node tests and 16 Vitest tests.
+- All 28 real-workerd checkpoints, including actual Pi deferred inference, Code
+  Mode tool delivery, facet upgrade/rollback, provider/billing isolation, prompt
+  cache, Discord recovery and the new upgrade guard. Before the upgrade, the same
+  suite passed its 27 checkpoints on this host.
+- The optional `TEST_BROWSER=true` stage launched Chromium
+  (`CHROMIUM_PATH=/usr/local/bin/chromium`) and its automated desktop/mobile
+  assertions passed. No manual visual review was done.
+
+Rollback: there is none for a store this build has opened. Redeploying the earlier
+code fails to open it (Pi 1.3.0 refuses schema version 2) or, on any Pi below 1.6,
+leaves its tool calls and model requests blocked. Fix a bad upgrade by rolling
+forward. A code rollback also leaves facet database migrations in place, as before.
+
+Excluded: Pi 1.7/1.8 and agents 0.35, the new sleep/signal/parking APIs, the
+data export, the login screen and any deployment or account work. No live provider
+call, sign-in, deployment, secret or spending was involved.

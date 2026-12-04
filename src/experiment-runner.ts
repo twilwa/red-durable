@@ -1,6 +1,6 @@
 /** Isolated trusted experiment loop. Never submits model output as owner chat. */
 import type { Context, Message } from "@earendil-works/pi-ai";
-import { Type } from "@earendil-works/pi-ai";
+import { int, obj, opt, str } from "@earendil-works/pi-schema";
 import type { MemorySql } from "./memory.ts";
 import { ExperimentStore } from "./experiments.ts";
 import { BridgeQueue } from "./bridge-queue.ts";
@@ -20,36 +20,39 @@ const tools = [
   {
     name: "starter",
     description: "Read trusted starter source; no execution.",
-    parameters: Type.Object({}),
+    parameters: obj({}, { open: true }),
   },
   {
     name: "read",
     description: "Read a session revision in exact 2000-character pages.",
-    parameters: Type.Object({
-      id: Type.String(),
-      offset: Type.Optional(Type.Integer({ minimum: 0 })),
-    }),
+    parameters: obj(
+      { id: str(), offset: opt(int({ minimum: 0 })) },
+      { open: true },
+    ),
   },
   {
     name: "propose",
     description:
       "Stage a candidate source revision within reserved quota. Cannot activate.",
-    parameters: Type.Object({
-      source: Type.String({ maxLength: 128000 }),
-      description: Type.String({ maxLength: 2000 }),
-    }),
+    parameters: obj(
+      {
+        source: str({ maxLength: 128000 }),
+        description: str({ maxLength: 2000 }),
+      },
+      { open: true },
+    ),
   },
   {
     name: "validate",
     description:
       "Contract-smoke-test a session revision in a disposable network-denied candidate. Not proof of quality or activation approval.",
-    parameters: Type.Object({ id: Type.String() }),
+    parameters: obj({ id: str() }, { open: true }),
   },
   {
     name: "report",
     description:
       "Finish this experiment with a concise report of outcomes and limitations.",
-    parameters: Type.Object({ text: Type.String({ maxLength: 8000 }) }),
+    parameters: obj({ text: str({ maxLength: 8000 }) }, { open: true }),
   },
 ];
 export class ExperimentRunner {

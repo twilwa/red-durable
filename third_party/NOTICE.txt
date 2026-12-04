@@ -1,7 +1,7 @@
 Pi Durable documentation attribution
 
 src/skill-docs.ts embeds documentation from @earendil-works/pi-durable version
-1.1.0 for offline, version-pinned agent guidance. The installed package declares
+1.6.1 for offline, version-pinned agent guidance. The installed package declares
 the MIT license. Its upstream copyright and license are reproduced in
 PI-LICENSE.txt.
 
