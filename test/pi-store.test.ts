@@ -39,18 +39,26 @@ function sqlOf(db: DatabaseSync): MemorySql {
 function inspect(path: string) {
   const db = new DatabaseSync(path);
   try {
-    return {
-      version: (
-        db.prepare("SELECT version FROM pi_durable_schema").get() as {
-          version: number;
-        }
-      ).version,
-      tasks: (
-        db
-          .prepare("SELECT sql FROM sqlite_master WHERE name = 'pi_tasks'")
-          .get() as { sql: string }
-      ).sql,
-    };
+    const master = db
+      .prepare(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name",
+      )
+      .all() as { type: string; name: string; sql: string | null }[];
+    const rows = Object.fromEntries(
+      master
+        .filter((m) => m.type === "table" && !m.name.startsWith("sqlite_"))
+        .map((m) => [
+          m.name,
+          db.prepare(`SELECT * FROM "${m.name}" ORDER BY rowid`).all(),
+        ]),
+    );
+    const version = (
+      db.prepare("SELECT version FROM pi_durable_schema").get() as {
+        version: number;
+      }
+    ).version;
+    const tasks = master.find((m) => m.name === "pi_tasks")?.sql ?? "";
+    return { version, tasks, master, rows };
   } finally {
     db.close();
   }
@@ -74,8 +82,12 @@ test("a Pi 1.3.0 store is refused without the owner's upgrade setting and left u
     assert.equal(before.version, 1);
     assert.throws(() => check(path, false), PiStoreUpgradeRefused);
     assert.throws(() => check(path, false), /ALLOW_PI_STORE_UPGRADE/);
-    assert.deepEqual(inspect(path), before);
-    assert.doesNotMatch(inspect(path).tasks, /sleeping/);
+    // Every table's schema and every row, Pi's and the host's, is unchanged.
+    const after = inspect(path);
+    assert.ok(Object.keys(before.rows).length > 5);
+    assert.deepEqual(after.master, before.master);
+    assert.deepEqual(after.rows, before.rows);
+    assert.doesNotMatch(after.tasks, /sleeping/);
   }));
 
 test("the owner's explicit setting lets the real migration run once", () =>
@@ -98,4 +110,21 @@ test("a new object with no Pi store opens without the setting", () =>
     db.exec("CREATE TABLE red_operations (id TEXT PRIMARY KEY)");
     db.close();
     check(path, false);
+  }));
+
+test("an unreadable Pi schema version is treated as an older store", () =>
+  withDatabase((path) => {
+    const db = new DatabaseSync(path);
+    // Not STRICT, so a corrupt non-integer version can be stored.
+    db.exec(
+      "CREATE TABLE pi_durable_schema (singleton INTEGER PRIMARY KEY, version)",
+    );
+    db.prepare("INSERT INTO pi_durable_schema VALUES (1, ?)").run("two");
+    db.close();
+    assert.throws(() => check(path, false), PiStoreUpgradeRefused);
+    check(path, true);
+    const empty = new DatabaseSync(path);
+    empty.exec("DELETE FROM pi_durable_schema");
+    empty.close();
+    assert.throws(() => check(path, false), PiStoreUpgradeRefused);
   }));

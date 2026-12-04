@@ -14,7 +14,7 @@ export const PI_STORE_SCHEMA_TABLE = "pi_durable_schema";
 export const PI_STORE_SCHEMA_VERSION = 2;
 
 export class PiStoreUpgradeRefused extends Error {
-  constructor(version: number) {
+  constructor(version: number | string) {
     super(
       `Refusing to open a Pi store at schema version ${version}: this build migrates it to version ${PI_STORE_SCHEMA_VERSION} and older Red builds cannot open it again. Back up the store first, then set ALLOW_PI_STORE_UPGRADE="true" to upgrade it.`,
     );
@@ -34,11 +34,15 @@ export function assertPiStoreOpenable(
     )
     .toArray().length;
   if (!exists) return;
-  const version = Number(
-    sql
-      .exec(`SELECT version FROM ${PI_STORE_SCHEMA_TABLE} WHERE singleton = 1`)
-      .toArray()[0]?.version ?? 0,
-  );
-  if (version < PI_STORE_SCHEMA_VERSION && !options.allowUpgrade)
-    throw new PiStoreUpgradeRefused(version);
+  const version = sql
+    .exec(`SELECT version FROM ${PI_STORE_SCHEMA_TABLE} WHERE singleton = 1`)
+    .toArray()[0]?.version;
+  // A missing, non-integer or older version counts as an older store.
+  const known =
+    typeof version === "number" && Number.isInteger(version) ? version : null;
+  if (
+    (known === null || known < PI_STORE_SCHEMA_VERSION) &&
+    !options.allowUpgrade
+  )
+    throw new PiStoreUpgradeRefused(known === null ? String(version) : known);
 }

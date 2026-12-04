@@ -97,8 +97,12 @@ touched. To upgrade on purpose:
 1. Stop `npm run dev` and copy `.wrangler/state` somewhere safe. That copy is
    the only way back to the earlier build.
 2. Add `ALLOW_PI_STORE_UPGRADE="true"` to `.dev.vars` (or the deployment's
-   variables) and start again. The first request migrates the store.
-3. Remove the setting afterwards. A migrated store opens without it.
+   variables) and start again. Each session name has its own store, and a
+   store migrates when its session is first opened with the setting present.
+3. Open every session you used before the upgrade, then remove the setting. A
+   migrated store opens without it. If you remove it too early, a session that
+   was not opened yet is refused again with the same `PiStoreUpgradeRefused`
+   log line and is left untouched; set it again and open that session.
 
 New sessions and stores already migrated never need the setting. See
 [VALIDATION.md](docs/VALIDATION.md) for what migrates and how it was tested.

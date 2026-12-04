@@ -492,7 +492,8 @@ changelogs:
   this range. Red uses none of them.
 
 Upgrade guard: Red's constructor reads `pi_durable_schema` before anything can
-open Pi. A store below version 2 is refused with `PiStoreUpgradeRefused` unless
+open Pi. A store below version 2, or with a missing or non-integer version, is
+refused with `PiStoreUpgradeRefused` unless
 the deployment sets `ALLOW_PI_STORE_UPGRADE="true"`. This is a deploy-time
 environment setting; no model, tool or bridge route can set it. A new object (no
 Pi store) and an already migrated store open without it. Schema version 1 covers
@@ -514,7 +515,8 @@ Upgrade/recovery coverage, synthetic fixtures only:
   migrate to `pi.tool` v4, only the never-started call runs, and reopen repeats
   nothing.
 - The guard's tests use real SQLite files. A 1.3.0 store is refused and left
-  unchanged (schema version 1, task table not rebuilt). With the
+  unchanged: every table's schema and every row compare equal before and
+  after. A corrupt (non-integer) or missing version is also refused. With the
   setting, the real 1.6.1 open migrates it, and afterwards the store opens without
   the setting. A store without Pi tables opens.
 - Real workerd covers the wiring. After the existing suite, the test stops workerd,
@@ -543,9 +545,9 @@ Upgrade/recovery coverage, synthetic fixtures only:
 
 Verified locally:
 
-- Prettier, both TypeScript checks and the Wrangler dry-run bundle (5052.20 KiB
-  raw / 972.32 KiB gzip).
-- 348 automated tests: 332 Node tests and 16 Vitest tests.
+- Prettier, both TypeScript checks and the Wrangler dry-run bundle (5052.32 KiB
+  raw / 972.36 KiB gzip).
+- 349 automated tests: 333 Node tests and 16 Vitest tests.
 - All 28 real-workerd checkpoints, including actual Pi deferred inference, Code
   Mode tool delivery, facet upgrade/rollback, provider/billing isolation, prompt
   cache, Discord recovery and the new upgrade guard. Before the upgrade, the same
