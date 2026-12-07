@@ -1039,6 +1039,57 @@ test("behind Access, an ended sign-in locks the workspace and reloads to sign in
   }
 });
 
+test("behind Access, an edge HTML error page during refresh keeps the workspace", async () => {
+  // Synthetic stand-in for a Cloudflare edge 502 page: an HTML body with a
+  // failure status is a transient outage, not the Access login page.
+  let failing = false;
+  const ui = fixture((path) =>
+    path === "state" && failing
+      ? new Response("<!doctype html><title>502 Bad gateway</title>", {
+          status: 502,
+          headers: { "Content-Type": "text/html" },
+        })
+      : undefined,
+  );
+  ui.get("token").value = "";
+  ui.get("session").value = "fixture-session";
+  ui.get("connect").requestSubmit();
+  await settle();
+  assert.equal(ui.run("ui.connected"), true);
+  input(ui.get("prompt"), "Synthetic private draft");
+  failing = true;
+  const [refreshTimer] = [...ui.intervalDelays].find(
+    ([, delay]) => delay === 2500,
+  )!;
+  ui.intervalCallbacks.get(refreshTimer)!();
+  await settle();
+  await settle();
+  assert.equal(ui.run("ui.connected"), true);
+  assert.equal(ui.get("workspace").hidden, false);
+  assert.equal(ui.get("prompt").value, "Synthetic private draft");
+  assert.equal(ui.reloads(), 0);
+  assert.match(ui.get("error").textContent, /unreadable response/);
+});
+
+test("a blank owner token rejected at connect explains both sign-in paths without reloading", async () => {
+  const ui = fixture((path) =>
+    path === "state"
+      ? Response.json({ error: "Unauthorized" }, { status: 401 })
+      : undefined,
+  );
+  ui.get("token").value = "";
+  ui.get("session").value = "fixture-session";
+  ui.get("connect").requestSubmit();
+  await settle();
+  assert.equal(ui.run("ui.connected"), false);
+  assert.equal(ui.get("login").hidden, false);
+  assert.equal(ui.reloads(), 0);
+  assert.equal(
+    ui.get("error").textContent,
+    "Sign-in was rejected. Enter the owner token, or sign in again through Cloudflare Access.",
+  );
+});
+
 test("with a pasted owner token, a rejection locks without reloading", async () => {
   let rejected = false;
   const ui = fixture((path) =>

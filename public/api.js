@@ -23,7 +23,10 @@ function accessSignInEnded(response) {
     response.redirected ||
     response.status === 401 ||
     response.status === 403 ||
-    !(response.headers.get("Content-Type") ?? "").includes("application/json")
+    (response.ok &&
+      !(response.headers.get("Content-Type") ?? "").includes(
+        "application/json",
+      ))
   );
 }
 class RedClient {

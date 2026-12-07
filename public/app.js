@@ -1708,7 +1708,11 @@ $("connect").onsubmit = (event) => {
     } catch (error) {
       if (generation === client.generation) {
         lock(false);
-        setError(error);
+        setError(
+          error instanceof RedApiError && error.signIn
+            ? "Sign-in was rejected. Enter the owner token, or sign in again through Cloudflare Access."
+            : error,
+        );
       }
     } finally {
       if (generation === client.generation) {
