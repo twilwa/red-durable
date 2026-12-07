@@ -455,6 +455,12 @@ test("partial or invalid Access settings fail closed instead of falling back", a
     { ...env, ACCESS_TEAM_DOMAIN: "http://example-team.cloudflareaccess.com" },
     { ...env, ACCESS_OWNER_EMAIL: "not-an-email" },
     { ...env, ACCESS_BRIDGE_AUD: OWNER_AUD },
+    { ...env, ACCESS_TEAM_DOMAIN: "example-team.cloudflareaccess.com" },
+    { ...env, ACCESS_TEAM_DOMAIN: TEAM + "/" },
+    { ...env, ACCESS_TEAM_DOMAIN: "https://Example-Team.cloudflareaccess.com" },
+    { ...env, ACCESS_TEAM_DOMAIN: ` ${TEAM}` },
+    { ...env, ACCESS_OWNER_AUD: `${OWNER_AUD},second-owner-aud` },
+    { ...env, ACCESS_BRIDGE_AUD: ` ${BRIDGE_AUD}` },
   ];
   for (const partial of partials) {
     assert.throws(() => accessSettings(partial), JSON.stringify(partial));
@@ -469,11 +475,9 @@ test("partial or invalid Access settings fail closed instead of falling back", a
         { status: 503, error: "Access configuration is unavailable" },
       );
   }
-  const parsed = accessSettings({
-    ...env,
-    ACCESS_TEAM_DOMAIN: "Example-Team.cloudflareaccess.com",
-    ACCESS_OWNER_AUD: ` ${OWNER_AUD} , second-owner-aud `,
-  });
+  const parsed = accessSettings(env);
   assert.equal(parsed?.issuer, TEAM);
-  assert.deepEqual(parsed?.owner.audiences, [OWNER_AUD, "second-owner-aud"]);
+  assert.equal(parsed?.certsUrl, TEAM + "/cdn-cgi/access/certs");
+  assert.equal(parsed?.owner.audience, OWNER_AUD);
+  assert.equal(parsed?.bridge.audience, BRIDGE_AUD);
 });

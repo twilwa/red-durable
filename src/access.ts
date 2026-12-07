@@ -23,8 +23,8 @@ export type AccessRole = "owner" | "bridge";
 export interface AccessSettings {
   issuer: string;
   certsUrl: string;
-  owner: { audiences: string[]; email: string };
-  bridge: { audiences: string[]; clientId: string };
+  owner: { audience: string; email: string };
+  bridge: { audience: string; clientId: string };
 }
 export interface AccessDenial {
   status: number;
@@ -55,44 +55,35 @@ const FORBIDDEN: AccessDenial = { status: 403, error: "Forbidden" };
 
 export class AccessConfigError extends Error {}
 
-function audiences(value: string): string[] {
-  const list = value
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
-  if (!list.length || list.some((item) => !/^[\x21-\x7e]{1,256}$/.test(item)))
-    throw new AccessConfigError("Invalid Access audience");
-  return list;
-}
-
 /** Returns null in local key mode; throws when Access settings are partial or invalid. */
 export function accessSettings(env: AccessEnvironment): AccessSettings | null {
-  const values = ACCESS_KEYS.map((key) => env[key]?.trim() ?? "");
+  const values = ACCESS_KEYS.map((key) => env[key] ?? "");
   if (values.every((value) => !value)) return null;
   if (values.some((value) => !value))
     throw new AccessConfigError("Incomplete Access settings");
   const [team, ownerAud, email, bridgeAud, clientId] = values;
-  const domain =
-    /^(?:https:\/\/)?([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.cloudflareaccess\.com\/?$/i.exec(
+  if (
+    !/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cloudflareaccess\.com$/.test(
       team,
-    );
-  if (!domain) throw new AccessConfigError("Invalid Access team domain");
+    )
+  )
+    throw new AccessConfigError("Invalid Access team domain");
   if (!/^[^\s@]+@[^\s@]+$/.test(email))
     throw new AccessConfigError("Invalid Access owner email");
   if (!/^[\x21-\x7e]{1,256}$/.test(clientId))
     throw new AccessConfigError("Invalid Access service token client ID");
-  const owner = audiences(ownerAud);
-  const bridge = audiences(bridgeAud);
-  if (owner.some((aud) => bridge.includes(aud)))
+  for (const aud of [ownerAud, bridgeAud])
+    if (!/^[\x21-\x7e]{1,256}$/.test(aud) || aud.includes(","))
+      throw new AccessConfigError("Invalid Access audience");
+  if (ownerAud === bridgeAud)
     throw new AccessConfigError(
       "Owner and helper Access applications must differ",
     );
-  const issuer = `https://${domain[1].toLowerCase()}.cloudflareaccess.com`;
   return {
-    issuer,
-    certsUrl: issuer + "/cdn-cgi/access/certs",
-    owner: { audiences: owner, email: email.toLowerCase() },
-    bridge: { audiences: bridge, clientId },
+    issuer: team,
+    certsUrl: team + "/cdn-cgi/access/certs",
+    owner: { audience: ownerAud, email: email.toLowerCase() },
+    bridge: { audience: bridgeAud, clientId },
   };
 }
 
@@ -137,7 +128,7 @@ export class AccessVerifier {
   async verify(
     token: string,
     settings: AccessSettings,
-    acceptedAudiences: string[],
+    audience: string,
   ): Promise<Record<string, unknown> | null> {
     try {
       if (token.length > MAX_ASSERTION) return null;
@@ -165,10 +156,7 @@ export class AccessVerifier {
       const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
       if (
         claims.iss !== settings.issuer ||
-        !aud.some(
-          (value) =>
-            typeof value === "string" && acceptedAudiences.includes(value),
-        ) ||
+        !aud.includes(audience) ||
         typeof claims.exp !== "number" ||
         claims.exp + CLOCK_LEEWAY_SECONDS <= now ||
         (claims.nbf !== undefined &&
@@ -298,7 +286,7 @@ export async function authorizeRequest(
   const claims = await verifier.verify(
     assertion,
     settings,
-    role === "owner" ? settings.owner.audiences : settings.bridge.audiences,
+    role === "owner" ? settings.owner.audience : settings.bridge.audience,
   );
   if (!claims) return FORBIDDEN;
   if (role === "owner") {

@@ -581,7 +581,8 @@ not against a live Access deployment.
   the rotated key; an unreachable key endpoint failing closed; cross-origin owner
   requests refused; the helper path requiring both the service-token identity and
   the bridge key; owner and service tokens refused on each other's routes, even
-  with overlapping audiences; partial or invalid settings returning 503 without
+  with overlapping audiences; partial or invalid settings, including a
+  non-canonical team domain or an audience list, returning 503 without
   falling back; and the unchanged pasted-key mode.
 - `test/bridge.test.ts`: the named User-Agent and the service-token headers
   (only when both are set); a half-set token refused at startup; a real local

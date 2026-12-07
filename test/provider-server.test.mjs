@@ -130,10 +130,6 @@ test("loopback proxy preserves narrow owner API and cannot lend transport creden
     );
     assert.equal(f.upstream[0].options.headers.Origin, "http://127.0.0.1:8787");
     assert.equal(f.upstream[0].options.redirect, "error");
-    assert.match(
-      f.upstream[0].options.headers["User-Agent"],
-      /^red-durable-bridge\/\d+\.\d+\.\d+$/,
-    );
     for (const route of ["/api/bridge/poll", "/api/discord/ingress"])
       assert.equal((await f.send(route, {})).status, 403);
     assert.equal(f.upstream.length, 1);

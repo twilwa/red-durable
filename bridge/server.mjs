@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { timingSafeEqual, createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { bridgeEndpoint, BRIDGE_USER_AGENT } from "./protocol.mjs";
+import { bridgeEndpoint } from "./protocol.mjs";
 
 const MAX_BODY = 256000;
 // The existing state endpoint can legitimately contain 100 messages up to 250KB
@@ -223,7 +223,6 @@ export async function startSetupServer({
         {
           method: req.method,
           headers: {
-            "User-Agent": BRIDGE_USER_AGENT,
             Authorization: `Bearer ${ownerToken}`,
             "X-Session": session,
             Origin: target,

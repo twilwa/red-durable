@@ -170,6 +170,11 @@ ACCESS_BRIDGE_AUD="<aud of the Red helper application>"
 ACCESS_BRIDGE_CLIENT_ID="<service token client id>"
 ```
 
+`ACCESS_TEAM_DOMAIN` must be written exactly as shown: `https://`, the team
+name in lowercase, and no trailing slash. Each `*_AUD` variable holds one
+audience tag, and the two must differ. Any other spelling is refused as invalid
+configuration rather than corrected.
+
 With static assets and `run_worker_first`, the Worker does not receive an
 already-verified identity, so it checks the `Cf-Access-Jwt-Assertion` header
 itself, in the Worker entry and again in the Durable Object:

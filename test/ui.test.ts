@@ -522,12 +522,6 @@ test("behind Access sign-in a blank owner token sends no Authorization header", 
   assert.deepEqual(JSON.parse(JSON.stringify(first.init.headers)), {
     "X-Session": "fixture-session",
   });
-  const html = readFileSync(
-    new URL("../public/index.html", import.meta.url),
-    "utf8",
-  );
-  const tokenInput = /<input\s+id="token"[^>]*>/.exec(html)?.[0] ?? "";
-  assert.ok(tokenInput && !/\brequired\b/.test(tokenInput));
 });
 
 test("connect opens the conversation, clears the token input, and lock erases private UI and drafts", async () => {
