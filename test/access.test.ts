@@ -239,6 +239,10 @@ test("an unavailable signing-key endpoint fails closed as unavailable, not as ba
       throw new TypeError("fetch failed");
     },
     "malformed body": async () => new Response("not json"),
+    // A 200 key document with nothing usable is a failed refresh, not a key set.
+    "empty key set": async () => Response.json({ keys: [] }),
+    "no usable keys": async () =>
+      Response.json({ keys: [{ kid: "x", kty: "EC", crv: "P-256" }] }),
   };
   const token = await sign(primary, ownerClaims());
   for (const [name, fetcher] of Object.entries(outages)) {
@@ -255,22 +259,108 @@ test("an unavailable signing-key endpoint fails closed as unavailable, not as ba
       name,
     );
   }
-  // Once keys have loaded, a bad assertion is still a plain 403.
-  const { state, verifier } = fakeAccess(() => [primary]);
+});
+
+/** One verifier whose key endpoint can be switched between serving and failing. */
+function switchableAccess(keys: () => Key[]) {
+  const state = { now: NOW, failing: false, fetches: 0 };
+  const verifier = new AccessVerifier({
+    now: () => state.now,
+    fetcher: async () => {
+      state.fetches++;
+      return state.failing
+        ? new Response("down", { status: 503 })
+        : Response.json({ keys: keys().map((k) => k.jwk) });
+    },
+  });
+  return { state, verifier };
+}
+
+test("a warm cache that fails to refresh for a new key reports unavailable and keeps its keys", async () => {
+  await fixtures;
+  const { state, verifier } = switchableAccess(() => [primary]);
+  const current = await sign(primary, ownerClaims());
+  assert.equal(
+    await authorizeRequest(owner(current), env, "owner", verifier),
+    null,
+  );
+  // Access starts signing with a key this cache has not seen, and the refresh
+  // that would fetch it fails: unavailable, not a bad credential.
+  state.failing = true;
+  state.now += 60_000;
+  const next = await sign(rotated, ownerClaims());
+  assert.deepEqual(
+    await authorizeRequest(owner(next), env, "owner", verifier),
+    KEYS_UNAVAILABLE,
+  );
+  assert.equal(state.fetches, 2);
+  // Still unavailable during the cooldown, without another fetch...
+  assert.deepEqual(
+    await authorizeRequest(owner(next), env, "owner", verifier),
+    KEYS_UNAVAILABLE,
+  );
+  assert.equal(state.fetches, 2);
+  // ...while the still-fresh cached key keeps working.
+  assert.equal(
+    await authorizeRequest(owner(current), env, "owner", verifier),
+    null,
+  );
+  // A key missing from a successfully fetched set is a plain 403.
+  state.failing = false;
+  state.now += 60_000;
+  assert.deepEqual(
+    await authorizeRequest(owner(next), env, "owner", verifier),
+    { status: 403, error: "Forbidden" },
+  );
+});
+
+test("an hourly refresh that fails leaves stale keys unusable and reports unavailable", async () => {
+  await fixtures;
+  const { state, verifier } = switchableAccess(() => [primary]);
+  const token = await sign(primary, ownerClaims());
   assert.equal(
     await authorizeRequest(owner(token), env, "owner", verifier),
     null,
   );
-  // Stale keys after a failed hourly refresh are unavailable, not forbidden.
+  state.failing = true;
   state.now += 2 * 60 * 60 * 1000;
-  const failing = new AccessVerifier({
-    now: () => state.now,
-    fetcher: async () => new Response("down", { status: 503 }),
-  });
+  const later = await sign(
+    primary,
+    ownerClaims({ exp: state.now / 1000 + 600 }),
+  );
   assert.deepEqual(
-    await authorizeRequest(owner(token), env, "owner", failing),
+    await authorizeRequest(owner(later), env, "owner", verifier),
     KEYS_UNAVAILABLE,
   );
+  assert.equal(state.fetches, 2);
+});
+
+test("non-finite time claims are refused", async () => {
+  await fixtures;
+  const { verifier } = fakeAccess(() => [primary]);
+  // JSON.parse turns 1e400 into Infinity: an expiry that would never pass.
+  const base = JSON.stringify(ownerClaims({ exp: 0, nbf: 0 }));
+  for (const text of [
+    base.replace('"exp":0', '"exp":1e400').replace('"nbf":0,', ""),
+    base
+      .replace('"exp":0', `"exp":${NOW / 1000 + 600}`)
+      .replace('"nbf":0', '"nbf":-1e400'),
+  ]) {
+    assert.ok(/1e400/.test(text));
+    const head = b64url(JSON.stringify({ alg: "RS256", kid: primary.kid }));
+    const body = b64url(text);
+    const signature = await crypto.subtle.sign(
+      "RSASSA-PKCS1-v1_5",
+      primary.privateKey,
+      new TextEncoder().encode(head + "." + body),
+    );
+    const token = head + "." + body + "." + b64url(new Uint8Array(signature));
+    assert.deepEqual(
+      await authorizeRequest(owner(token), env, "owner", verifier),
+      { status: 403, error: "Forbidden" },
+      text,
+    );
+  }
 });
 
 test("an oversized signing-key response is abandoned without reading it all", async () => {
@@ -511,6 +601,53 @@ test("without Access settings the pasted local keys keep their existing rules", 
   assert.equal(
     (await authorizeRequest(owner("a.b.c"), local, "owner", verifier))?.status,
     401,
+  );
+});
+
+test("the hosted marker refuses local keys when every Access binding is missing", async () => {
+  await fixtures;
+  const verifier = new AccessVerifier({
+    fetcher: async () => {
+      throw new Error("a missing configuration must not fetch");
+    },
+  });
+  const bearer = (path: string, token: string) =>
+    request(path, { Authorization: `Bearer ${token}` });
+  // A redeploy that dropped every Access binding, with valid local keys left.
+  for (const marker of ["true", "", "false", "yes"]) {
+    const hosted = { ACCESS_REQUIRED: marker, OWNER_TOKEN, BRIDGE_TOKEN };
+    assert.throws(() => accessSettings(hosted), marker);
+    assert.deepEqual(
+      await authorizeRequest(
+        bearer("/api/state", OWNER_TOKEN),
+        hosted,
+        "owner",
+        verifier,
+      ),
+      { status: 503, error: "Access configuration is unavailable" },
+      marker,
+    );
+    assert.deepEqual(
+      await authorizeRequest(
+        bearer("/api/bridge/poll", BRIDGE_TOKEN),
+        hosted,
+        "bridge",
+        verifier,
+      ),
+      { status: 503, error: "Access configuration is unavailable" },
+      marker,
+    );
+  }
+  // With the marker and complete settings, Access mode works as usual.
+  const { verifier: keys } = fakeAccess(() => [primary]);
+  assert.equal(
+    await authorizeRequest(
+      owner(await sign(primary, ownerClaims())),
+      { ...env, ACCESS_REQUIRED: "true" },
+      "owner",
+      keys,
+    ),
+    null,
   );
 });
 

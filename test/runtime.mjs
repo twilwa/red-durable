@@ -118,6 +118,33 @@ async function api(path, data, options = {}) {
   else assert.ok(r.ok, `${path}: ${r.status} ${JSON.stringify(value)}`);
   return value;
 }
+// Sends a WebSocket upgrade and reports 101 (switched) or the refusal status.
+async function upgradeStatus(url, headers = {}) {
+  const { request } = await import("node:http");
+  return new Promise((resolve, reject) => {
+    const req = request(url, {
+      headers: {
+        Connection: "Upgrade",
+        Upgrade: "websocket",
+        "Sec-WebSocket-Version": "13",
+        "Sec-WebSocket-Key": Buffer.from(
+          crypto.randomUUID().slice(0, 16),
+        ).toString("base64"),
+        ...headers,
+      },
+    });
+    req.on("upgrade", (res, socket) => {
+      socket.destroy();
+      resolve(res.statusCode);
+    });
+    req.on("response", (res) => {
+      res.resume();
+      resolve(res.statusCode);
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
 async function findPiStores(dir) {
   const found = [];
   for (const entry of await readdir(dir, {
@@ -375,6 +402,40 @@ try {
     { status: 401, headers: { Authorization: `Bearer ${bridgeToken}` } },
   );
   await api("bridge/poll", { modelIds: ["gpt-4.1-mini"] }, { status: 401 });
+  // The helper prefix reaches only its two POST routes, and no route upgrades,
+  // even with valid helper or owner credentials.
+  const helperHeaders = {
+    Authorization: `Bearer ${bridgeToken}`,
+    "X-Session": session,
+  };
+  assert.equal(
+    await upgradeStatus(base + "/api/bridge/poll", helperHeaders),
+    400,
+  );
+  assert.equal(
+    await upgradeStatus(base + "/api/state", {
+      Authorization: `Bearer ${token}`,
+      "X-Session": session,
+    }),
+    400,
+  );
+  assert.equal(
+    (await fetch(base + "/api/bridge/poll", { headers: helperHeaders })).status,
+    405,
+  );
+  assert.equal(
+    (
+      await fetch(base + "/api/bridge/state", {
+        method: "POST",
+        headers: helperHeaders,
+        body: "{}",
+      })
+    ).status,
+    404,
+  );
+  console.log(
+    "PASS Worker refuses upgrades and every helper-prefix route but the two POSTs",
+  );
   await bridge("poll", {
     modelIds: ["gpt-4.1-mini", "openrouter::fixture/model"],
   });
@@ -1296,6 +1357,22 @@ try {
   console.log(
     "PASS Access mode refuses pasted owner and bridge keys without a verified Access identity",
   );
+  // The hosted target's checked-in marker with every Access binding gone (a
+  // redeploy that dropped them) and otherwise valid local keys: still closed.
+  await stop();
+  extraVars = [...keyModeVars, ...asVars({ ACCESS_REQUIRED: "true" })];
+  await start();
+  assert.deepEqual(await api("state", undefined, { status: 503 }), {
+    error: "Access configuration is unavailable",
+  });
+  await api(
+    "bridge/poll",
+    { modelIds: [] },
+    { status: 503, headers: { Authorization: `Bearer ${bridgeToken}` } },
+  );
+  console.log(
+    "PASS hosted marker with no Access settings refuses valid local keys (503)",
+  );
   await stop();
   // Bindings that exist but are blank mean the deployment expects Access.
   extraVars = [
@@ -1318,6 +1395,112 @@ try {
   console.log(
     "PASS blank Access bindings fail closed; without them the local keys work unchanged",
   );
+  // The Durable Object's own entry, reached without the Worker's guard through
+  // a test-only fixture Worker: the same refusals happen before the Agents SDK
+  // routes anything, and the object's own helper check still applies.
+  await stop();
+  {
+    const directPort = port + 1;
+    const direct = `http://127.0.0.1:${directPort}`;
+    const fixture = spawn(
+      process.execPath,
+      [
+        "node_modules/wrangler/bin/wrangler.js",
+        "dev",
+        "--local",
+        "-c",
+        "test/fixtures/do-entry/wrangler.jsonc",
+        "--ip",
+        "127.0.0.1",
+        "--port",
+        String(directPort),
+        "--persist-to",
+        join(temp, "do-entry-state"),
+        "--var",
+        `OWNER_TOKEN:${token}`,
+        "--var",
+        `BRIDGE_TOKEN:${bridgeToken}`,
+        "--var",
+        "ALLOW_PI_STORE_UPGRADE:false",
+      ],
+      { cwd: root, env, stdio: ["ignore", "pipe", "pipe"], detached: true },
+    );
+    let fixtureLogs = "";
+    fixture.stdout.on("data", (b) => (fixtureLogs += b));
+    fixture.stderr.on("data", (b) => (fixtureLogs += b));
+    try {
+      const helperHeaders = {
+        Authorization: `Bearer ${bridgeToken}`,
+        "X-Session": session,
+        "Content-Type": "application/json",
+      };
+      let ready = false;
+      for (let i = 0; i < 120 && !ready; i++) {
+        if (fixture.exitCode !== null)
+          throw new Error(`fixture exited ${fixture.exitCode}\n${fixtureLogs}`);
+        try {
+          const r = await fetch(direct + "/api/bridge/poll", {
+            method: "POST",
+            headers: helperHeaders,
+            body: JSON.stringify({ modelIds: [] }),
+          });
+          ready = r.status === 200;
+          if (!ready) await r.text();
+        } catch {}
+        if (!ready) await new Promise((r) => setTimeout(r, 500));
+      }
+      assert.ok(ready, "fixture never served the helper poll\n" + fixtureLogs);
+      assert.equal(
+        await upgradeStatus(direct + "/api/bridge/poll", helperHeaders),
+        400,
+      );
+      assert.equal(
+        await upgradeStatus(direct + "/api/state", {
+          Authorization: `Bearer ${token}`,
+          "X-Session": session,
+        }),
+        400,
+      );
+      assert.equal(
+        (await fetch(direct + "/api/bridge/poll", { headers: helperHeaders }))
+          .status,
+        405,
+      );
+      assert.equal(
+        (
+          await fetch(direct + "/api/bridge/state", {
+            method: "POST",
+            headers: helperHeaders,
+            body: "{}",
+          })
+        ).status,
+        404,
+      );
+      // The object's own role check still runs for an allowed route.
+      assert.equal(
+        (
+          await fetch(direct + "/api/bridge/poll", {
+            method: "POST",
+            headers: { ...helperHeaders, Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ modelIds: [] }),
+          })
+        ).status,
+        401,
+      );
+      console.log(
+        "PASS Durable Object entry refuses upgrades and helper-prefix routes before SDK routing",
+      );
+    } catch (e) {
+      console.error(fixtureLogs);
+      throw e;
+    } finally {
+      try {
+        process.kill(-fixture.pid, "SIGTERM");
+      } catch {}
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+  await start();
   if (process.env.TEST_BROWSER === "true") {
     const { chromium } = await import("playwright-core");
     const browser = await chromium.launch({

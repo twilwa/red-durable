@@ -65,6 +65,7 @@ import { ReleaseManager, DEFAULT_BEHAVIOR_SOURCE } from "./releases";
 import { assertPiStoreOpenable } from "./pi-store";
 import { authorized, body, json, string } from "./security";
 import { authorizeRequest, type AccessEnvironment } from "./access";
+import { refuseUnsupportedRequest, HELPER_PREFIX } from "./routes";
 export { CodemodeRuntime } from "@cloudflare/codemode";
 
 interface Env extends DiscordEnvironment, AccessEnvironment {
@@ -902,6 +903,16 @@ export class RedAgent extends Agent<Env> {
     });
     return json(receipt, 202);
   }
+  /**
+   * The object's actual entry point. Unsupported transports and helper routes
+   * are refused here, before the Agents SDK routes anything (including its
+   * WebSocket and framework handlers) or onRequest runs.
+   */
+  async fetch(request: Request): Promise<Response> {
+    const refused = refuseUnsupportedRequest(request);
+    if (refused) return json({ error: refused.error }, refused.status);
+    return super.fetch(request);
+  }
   async onRequest(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
     if (path.startsWith("/api/discord/")) {
@@ -1342,6 +1353,8 @@ export class RedAgent extends Agent<Env> {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    const refused = refuseUnsupportedRequest(request);
+    if (refused) return json({ error: refused.error }, refused.status);
     if (url.pathname === "/health")
       return json({ ok: true, service: "red-durable" });
     if (url.pathname.startsWith("/api/")) {
@@ -1367,7 +1380,7 @@ export default {
       const denied = await authorizeRequest(
         request,
         env,
-        url.pathname.startsWith("/api/bridge/") ? "bridge" : "owner",
+        url.pathname.startsWith(HELPER_PREFIX) ? "bridge" : "owner",
       );
       if (denied) return json({ error: denied.error }, denied.status);
       const session = request.headers.get("X-Session") ?? "default";

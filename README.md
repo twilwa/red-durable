@@ -160,7 +160,16 @@ Create two Access applications for the Worker's hostname:
    for one service token. Access applies the more specific path, so the helper
    path is governed by the service token rather than the owner's sign-in.
 
-Then set these Worker variables (placeholders shown; use your own values):
+Deploy the `hosted` environment of `wrangler.jsonc`, not the top-level target,
+which stays unmarked for local development. The hosted target carries a
+checked-in `ACCESS_REQUIRED="true"`: if the Access settings below are ever
+missing (for example after a deploy that dropped them), every owner and helper
+request gets 503 instead of accepting the pasted keys.
+
+Set these five as variables on the hosted Worker in the Cloudflare dashboard
+(placeholders shown; use your own values). `keep_vars: true` in
+`wrangler.jsonc` keeps dashboard-managed variables across deploys; without it a
+deploy replaces them with the file's:
 
 ```text
 ACCESS_TEAM_DOMAIN="https://<team>.cloudflareaccess.com"
@@ -179,6 +188,10 @@ With static assets and `run_worker_first`, the Worker does not receive an
 already-verified identity, so it checks the `Cf-Access-Jwt-Assertion` header
 itself, in the Worker entry and again in the Durable Object:
 
+- before any credential check, at both layers: Red uses no WebSockets, so any
+  upgrade request is refused, and under `/api/bridge/` only
+  `POST /api/bridge/poll` and `POST /api/bridge/result` exist. The Durable
+  Object applies this at its own entry, before the Agents SDK routes anything;
 - RS256 signature from the team's keys at
   `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, cached for an hour
   and refetched on an unknown key ID (rotation), at most once every 30 seconds;
@@ -193,7 +206,9 @@ itself, in the Worker entry and again in the Durable Object:
 
 No route accepts both kinds of identity. A missing assertion gets 401; any
 invalid one gets 403, with a fixed error body. If the signing keys cannot be
-fetched and none are usable, requests still fail closed but get 503 `Access
+fetched and none are usable (including a key document with no usable key, or
+a failed refresh for a key ID the cache has not seen while older keys are still
+cached, which keep working), requests still fail closed but get 503 `Access
 verification is unavailable`, so a key outage does not look like a bad
 credential. If any `ACCESS_*` binding exists, even blank, all five must be
 valid or every owner and helper request gets 503; Red never falls back to the
@@ -208,6 +223,14 @@ The endpoint publishes the current and the previous signing key together (the
 previous key stays valid for seven days after a rotation), so the Worker entry
 and the Durable Object accept an assertion signed by either key whenever each
 refreshes its own cache.
+
+At cutover, remove any owner key left on the hosted Worker from an earlier
+setup; the hosted target never accepts it:
+
+```sh
+cf workers secrets list --worker <hosted worker name>
+cf workers secrets delete OWNER_TOKEN --worker <hosted worker name>
+```
 
 **The pasted owner key is for local development only.** With no `ACCESS_*`
 binding at all, owner and helper authentication keeps its existing rules and
@@ -229,7 +252,7 @@ routes are unchanged.
 
 ## Deployment preparation
 
-The default target is `wrangler.jsonc`: one SQLite-backed Durable Object class, static assets and Worker Loader. No Cloudflare account ID or credentials are included. Review the name, account, resource availability and costs before deployment.
+The default target is `wrangler.jsonc`: one SQLite-backed Durable Object class, static assets and Worker Loader. Its `hosted` environment is the same Worker marked to require Cloudflare Access (see [Hosted behind Cloudflare Access](#hosted-behind-cloudflare-access)); `npm run build` dry-runs both. No Cloudflare account ID or credentials are included. Review the name, account, resource availability and costs before deployment.
 
 The owner must configure secrets and authorize deployment in their own account. Existing Wrangler authentication on another computer is not automatically available here. The optional container configuration is separate and is not enabled by the default target.
 

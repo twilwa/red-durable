@@ -6,7 +6,7 @@
     "dev": "wrangler dev",
     "typecheck": "tsc && tsc -p tsconfig.ui.json",
     "test": "node --experimental-strip-types --test test/*.test.* && vitest run tests/",
-    "build": "wrangler deploy --dry-run --outdir dist",
+    "build": "wrangler deploy --dry-run --outdir dist && wrangler deploy --dry-run --env hosted --outdir dist/hosted",
     "check": "npm run typecheck && npm test && npm run build",
     "test:runtime": "node test/runtime.mjs",
     "format": "prettier --no-editorconfig --write \"src/**/*.{ts,js}\" \"public/**/*.{html,js,css}\" \"bridge/**/*.{mjs,json}\" \"discord/**/*.{mjs,json}\" \"shared/**/*.ts\" \"test/**/*.{ts,mjs}\" \"tests/**/*.ts\" \"docs/**/*.md\" \"ui/**/*.ts\" \"*.{json,jsonc,md}\"",

@@ -4,6 +4,8 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-10-09",
   "compatibility_flags": ["nodejs_compat"],
+  // Dashboard-managed variables (the hosted ACCESS_* settings) survive deploys.
+  "keep_vars": true,
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
@@ -16,4 +18,21 @@
   "worker_loaders": [{ "binding": "LOADER" }],
   "vars": { "MODEL_ID": "gpt-4.1-mini", "SUMMARY_MODEL_ID": "gpt-4.1-mini" },
   "observability": { "enabled": false },
+  "env": {
+    // The hosted target behind Cloudflare Access. ACCESS_REQUIRED is checked in
+    // so a deploy that loses the ACCESS_* settings fails closed (503) instead of
+    // accepting the pasted local keys. The top-level target stays unmarked for
+    // local development.
+    "hosted": {
+      "durable_objects": {
+        "bindings": [{ "name": "RED", "class_name": "RedAgent" }],
+      },
+      "worker_loaders": [{ "binding": "LOADER" }],
+      "vars": {
+        "MODEL_ID": "gpt-4.1-mini",
+        "SUMMARY_MODEL_ID": "gpt-4.1-mini",
+        "ACCESS_REQUIRED": "true",
+      },
+    },
+  },
 }

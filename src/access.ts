@@ -7,10 +7,13 @@ import { authorized } from "./security.ts";
  * point and again inside the Durable Object.
  *
  * Without any ACCESS_* binding the pasted local keys keep working unchanged;
- * that mode is for local development only. Any partial, blank or invalid Access
+ * that mode is for local development only. The hosted target is marked with
+ * ACCESS_REQUIRED="true", so it never enters that mode. Any partial, blank or invalid Access
  * binding fails closed and never falls back to the pasted keys.
  */
 export interface AccessEnvironment {
+  /** Checked-in marker on the hosted target: Access is required even if every binding is gone. */
+  ACCESS_REQUIRED?: string;
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_OWNER_AUD?: string;
   ACCESS_OWNER_EMAIL?: string;
@@ -68,7 +71,15 @@ export class AccessConfigError extends Error {}
  * partial or invalid settings.
  */
 export function accessSettings(env: AccessEnvironment): AccessSettings | null {
-  if (ACCESS_KEYS.every((key) => env[key] === undefined)) return null;
+  // The hosted target carries ACCESS_REQUIRED="true", so a redeploy that drops
+  // every Access binding fails closed instead of reopening the local keys.
+  if (env.ACCESS_REQUIRED !== undefined && env.ACCESS_REQUIRED !== "true")
+    throw new AccessConfigError("Invalid Access requirement marker");
+  if (
+    env.ACCESS_REQUIRED === undefined &&
+    ACCESS_KEYS.every((key) => env[key] === undefined)
+  )
+    return null;
   const values = ACCESS_KEYS.map((key) => env[key] ?? "");
   if (values.some((value) => !value))
     throw new AccessConfigError("Incomplete Access settings");
@@ -136,6 +147,8 @@ interface KeySet {
   keys: Map<string, CryptoKey>;
   fetchedAt: number;
   attemptedAt: number;
+  /** The most recent refresh attempt failed; a key-ID miss is then unverifiable. */
+  refreshFailed: boolean;
   pending?: Promise<void>;
 }
 
@@ -207,9 +220,11 @@ export class AccessVerifier {
         claims.iss !== settings.issuer ||
         !aud.includes(audience) ||
         typeof claims.exp !== "number" ||
+        !Number.isFinite(claims.exp) ||
         claims.exp + CLOCK_LEEWAY_SECONDS <= now ||
         (claims.nbf !== undefined &&
           (typeof claims.nbf !== "number" ||
+            !Number.isFinite(claims.nbf) ||
             claims.nbf - CLOCK_LEEWAY_SECONDS > now))
       )
         return null;
@@ -225,7 +240,12 @@ export class AccessVerifier {
   ): Promise<CryptoKey | undefined | typeof UNAVAILABLE_KEYS> {
     let set = this.#sets.get(certsUrl);
     if (!set) {
-      set = { keys: new Map(), fetchedAt: -Infinity, attemptedAt: -Infinity };
+      set = {
+        keys: new Map(),
+        fetchedAt: -Infinity,
+        attemptedAt: -Infinity,
+        refreshFailed: false,
+      };
       this.#sets.set(certsUrl, set);
     }
     const now = this.#now();
@@ -245,10 +265,15 @@ export class AccessVerifier {
     }
     // Fail closed: stale keys are not used after a failed refresh.
     if (this.#now() - set.fetchedAt >= KEY_TTL_MS) return UNAVAILABLE_KEYS;
-    return set.keys.get(kid);
+    const key = set.keys.get(kid);
+    // A miss is only a verified miss against a successfully fetched key set.
+    if (!key && set.refreshFailed) return UNAVAILABLE_KEYS;
+    return key;
   }
 
   async #refresh(certsUrl: string, set: KeySet): Promise<void> {
+    // Any early return below leaves the previous keys and marks the attempt failed.
+    set.refreshFailed = true;
     try {
       const response = await this.#fetcher(certsUrl, {
         headers: { Accept: "application/json" },
@@ -286,8 +311,11 @@ export class AccessVerifier {
           ),
         );
       }
+      // A document with no usable signing key is a failed refresh, not a key set.
+      if (!keys.size) return;
       set.keys = keys;
       set.fetchedAt = this.#now();
+      set.refreshFailed = false;
     } catch {
       // Unreachable or malformed key endpoints leave the previous state; callers fail closed.
     }
