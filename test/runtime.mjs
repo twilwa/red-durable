@@ -1,7 +1,8 @@
 // Real workerd smoke test. No model credential, Cloudflare login, or deployment.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, mkdir, readdir } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 const root = new URL("..", import.meta.url).pathname;
@@ -13,7 +14,8 @@ const session = "runtime-" + crypto.randomUUID();
 let child,
   logs = "";
 let bridgeEnabled = false,
-  discordEnabled = false;
+  discordEnabled = false,
+  extraVars = ["--var", "ALLOW_PI_STORE_UPGRADE:false"];
 const bridgeToken = "test-bridge-" + crypto.randomUUID();
 const discordToken = "test-discord-" + crypto.randomUUID();
 const discordBinding = {
@@ -53,6 +55,7 @@ async function start() {
       "--persist-to",
       join(temp, "state"),
       ...(bridgeEnabled ? ["--var", `BRIDGE_TOKEN:${bridgeToken}`] : []),
+      ...extraVars,
       ...(discordEnabled
         ? Object.entries({
             DISCORD_ENABLED: "true",
@@ -114,6 +117,46 @@ async function api(path, data, options = {}) {
     assert.equal(r.status, options.status, JSON.stringify(value));
   else assert.ok(r.ok, `${path}: ${r.status} ${JSON.stringify(value)}`);
   return value;
+}
+async function findPiStores(dir) {
+  const found = [];
+  for (const entry of await readdir(dir, {
+    withFileTypes: true,
+    recursive: true,
+  })) {
+    if (!entry.isFile() || !entry.name.endsWith(".sqlite")) continue;
+    const file = join(entry.parentPath, entry.name);
+    const db = new DatabaseSync(file);
+    try {
+      if (
+        db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE name = 'pi_durable_schema'",
+          )
+          .get()
+      )
+        found.push(file);
+    } finally {
+      db.close();
+    }
+  }
+  return found;
+}
+function piSchemaVersion(file) {
+  const db = new DatabaseSync(file);
+  try {
+    return db.prepare("SELECT version FROM pi_durable_schema").get().version;
+  } finally {
+    db.close();
+  }
+}
+function setPiSchemaVersion(file, version) {
+  const db = new DatabaseSync(file);
+  try {
+    db.prepare("UPDATE pi_durable_schema SET version = ?").run(version);
+  } finally {
+    db.close();
+  }
 }
 try {
   await start();
@@ -1173,6 +1216,28 @@ try {
   assert.ok(browserFinished, "Unrelated browser turn did not finish");
   console.log(
     "PASS completed Discord input produces one reply; later browser turns stay out of its outbox",
+  );
+  // Pretend the session was written by Red's Pi 1.3.0 build (schema version 1).
+  const historyBeforeGuard = (await api("state")).history;
+  await stop();
+  const piStores = await findPiStores(join(temp, "state"));
+  assert.ok(piStores.length > 0, "no persisted Pi store found");
+  for (const file of piStores) setPiSchemaVersion(file, 1);
+  await start();
+  await api("state", undefined, { status: 500 });
+  assert.match(logs, /PiStoreUpgradeRefused/);
+  await stop();
+  for (const file of piStores) assert.equal(piSchemaVersion(file), 1);
+  extraVars = ["--var", "ALLOW_PI_STORE_UPGRADE:true"];
+  await start();
+  assert.deepEqual((await api("state")).history, historyBeforeGuard);
+  await stop();
+  extraVars = ["--var", "ALLOW_PI_STORE_UPGRADE:false"];
+  for (const file of piStores) assert.equal(piSchemaVersion(file), 2);
+  await start();
+  assert.deepEqual((await api("state")).history, historyBeforeGuard);
+  console.log(
+    "PASS older Pi store refused without owner setting, unchanged, then migrated once with it",
   );
   if (process.env.TEST_BROWSER === "true") {
     const { chromium } = await import("playwright-core");

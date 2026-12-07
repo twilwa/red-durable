@@ -32,12 +32,12 @@ import {
 import { facetJson } from "./facet";
 import { PiHarness } from "agents/harness/pi";
 import {
-  Type,
   InMemoryCredentialStore,
   createModels,
   type MutableModels,
 } from "@earendil-works/pi-ai";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
+import { int, map, obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import {
   Harness,
   createRegistry,
@@ -62,6 +62,7 @@ import {
   summaryContext,
 } from "./prompt-context";
 import { ReleaseManager, DEFAULT_BEHAVIOR_SOURCE } from "./releases";
+import { assertPiStoreOpenable } from "./pi-store";
 import { authorized, body, json, string } from "./security";
 export { CodemodeRuntime } from "@cloudflare/codemode";
 
@@ -73,6 +74,8 @@ interface Env extends DiscordEnvironment {
   BRIDGE_TOKEN?: string;
   OPENAI_API_KEY?: string;
   ALLOW_PAID_API?: string;
+  /** Owner opt-in to migrate a store written by Red's earlier Pi 1.3.0 build; one-way. */
+  ALLOW_PI_STORE_UPGRADE?: string;
   MODEL_ID: string;
   SUMMARY_MODEL_ID?: string;
 }
@@ -263,6 +266,10 @@ export class RedAgent extends Agent<Env> {
   code: ReturnType<typeof createCodemodeRuntime>;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    // Before anything can open Pi: opening migrates an older store irreversibly.
+    assertPiStoreOpenable(ctx.storage.sql, {
+      allowUpgrade: env.ALLOW_PI_STORE_UPGRADE === "true",
+    });
     this.companion = new CompanionStore(ctx.storage.sql);
     this.telemetry = new TelemetryStore(ctx.storage.sql);
     this.skills = new SkillsStore(ctx.storage.sql);
@@ -362,7 +369,7 @@ export class RedAgent extends Agent<Env> {
             name: "codemode_search",
             description:
               "Discover available self-modification, telemetry, skill-learning and companion memory tools by keyword.",
-            parameters: Type.Object({ query: Type.String() }),
+            parameters: obj({ query: str() }, { open: true }),
             replay: "safe",
             execute: async ({ query }) => output(await this.code.search(query)),
           }),
@@ -370,7 +377,7 @@ export class RedAgent extends Agent<Env> {
             name: "codemode_describe",
             description:
               "Get exact TypeScript documentation for a connector or method before use.",
-            parameters: Type.Object({ target: Type.String() }),
+            parameters: obj({ target: str() }, { open: true }),
             replay: "safe",
             execute: async ({ target }) =>
               output(await this.code.describe(target)),
@@ -379,9 +386,10 @@ export class RedAgent extends Agent<Env> {
             name: "codemode",
             description:
               "Run an async JavaScript function in an isolated Worker. API: self.list({offset?}), self.read({id,offset?}), self.stage({source,description}), self.test({id}), self.zoom({id,count,offset}). Return the result. Also use learning.* for telemetry, pinned docs, proposed skills, attributed observations and proposed commitments; discover exact methods with codemode_search/describe. Cannot activate releases, skills or memories.",
-            parameters: Type.Object({
-              code: Type.String({ maxLength: 64000 }),
-            }),
+            parameters: obj(
+              { code: str({ maxLength: 64000 }) },
+              { open: true },
+            ),
             execute: async ({ code }) =>
               output(await this.code.execute({ code })),
           }),
@@ -389,11 +397,14 @@ export class RedAgent extends Agent<Env> {
             name: "memory_zoom",
             description:
               "Inspect exact immutable memory. count=1 returns raw paginated message; power-of-two count returns aligned child summaries.",
-            parameters: Type.Object({
-              id: Type.Integer({ minimum: 0 }),
-              count: Type.Integer({ minimum: 1 }),
-              offset: Type.Optional(Type.Integer({ minimum: 0 })),
-            }),
+            parameters: obj(
+              {
+                id: int({ minimum: 0 }),
+                count: int({ minimum: 1 }),
+                offset: opt(int({ minimum: 0 })),
+              },
+              { open: true },
+            ),
             replay: "safe",
             execute: async ({ id, count, offset }) =>
               output(this.memory.zoom(id, count, offset)),
@@ -401,7 +412,7 @@ export class RedAgent extends Agent<Env> {
           defineTool({
             name: "memory_date",
             description: "Read archived message timestamp.",
-            parameters: Type.Object({ id: Type.Integer({ minimum: 0 }) }),
+            parameters: obj({ id: int({ minimum: 0 }) }, { open: true }),
             replay: "safe",
             execute: async ({ id }) => output(this.memory.date(id)),
           }),
@@ -409,10 +420,10 @@ export class RedAgent extends Agent<Env> {
             name: "behavior_call",
             description:
               "Invoke a tool in your active self-modifiable facet. Default tools: counter_get, counter_increment({amount:integer 1..100}). Read active source to inspect customized API. Facet has private durable SQLite and no network.",
-            parameters: Type.Object({
-              name: Type.String(),
-              args: Type.Record(Type.String(), Type.Unknown()),
-            }),
+            parameters: obj(
+              { name: str(), args: map(unknown()) },
+              { open: true },
+            ),
             execute: async (args) => {
               const facet = await this.releases.getFacet();
               return output(await facetJson(facet, "/tool", args));
@@ -445,7 +456,7 @@ export class RedAgent extends Agent<Env> {
       }),
     );
     this.harness = new PiHarness({
-      harness: async ({ storage, context }) => {
+      harness: async ({ storage, context, onWake }) => {
         const credentials = new InMemoryCredentialStore();
         if (env.ALLOW_PAID_API === "true" && env.OPENAI_API_KEY)
           await credentials.modify("openai", async () => ({
@@ -471,6 +482,7 @@ export class RedAgent extends Agent<Env> {
             models,
             registry: this.registry,
             settings: { compaction: { enabled: false }, contextRetentionMs: 0 },
+            onWake,
           },
           context,
         );
