@@ -268,8 +268,14 @@ function app(fetcher: typeof fetch) {
     removeEventListener() {},
   });
   const windowListeners: Record<string, ((event: any) => unknown)[]> = {};
+  let reloads = 0;
   const window = {
-    location: { hostname: "127.0.0.1" },
+    location: {
+      hostname: "127.0.0.1",
+      reload() {
+        reloads++;
+      },
+    },
     innerWidth: 1440,
     matchMedia,
     addEventListener(name: string, fn: (event: any) => unknown) {
@@ -346,6 +352,7 @@ function app(fetcher: typeof fetch) {
       return node;
     },
     run: (code: string) => vm.runInContext(code, context),
+    reloads: () => reloads,
   };
 }
 function deferred<T>() {
@@ -985,6 +992,66 @@ test("owner rejection during refresh locks and clears private state", async () =
   assert.match(ui.get("error").textContent, /Owner access was rejected/);
   assert.equal(ui.get("refresh").dataset.busy, undefined);
   assert.equal(ui.get("refresh").disabled, false);
+});
+
+test("behind Access, an ended sign-in locks the workspace and reloads to sign in", async () => {
+  // Synthetic stand-ins for what a browser sees once the Access session ends:
+  // a manual-mode redirect, the login page's HTML, or a rejected identity.
+  const opaqueRedirect = () =>
+    ({
+      type: "opaqueredirect",
+      status: 0,
+      ok: false,
+      redirected: false,
+      headers: new Headers(),
+      json: async () => {
+        throw new SyntaxError("Unexpected end of JSON input");
+      },
+    }) as unknown as Response;
+  const endings: Record<string, () => Response> = {
+    "login redirect": opaqueRedirect,
+    "login page HTML": () =>
+      new Response("<!doctype html><title>Sign in</title>", {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      }),
+    "rejected identity": () =>
+      Response.json({ error: "Forbidden" }, { status: 403 }),
+  };
+  for (const [name, ending] of Object.entries(endings)) {
+    let ended = false;
+    const ui = fixture((path) =>
+      path === "state" && ended ? ending() : undefined,
+    );
+    ui.get("token").value = "";
+    ui.get("session").value = "fixture-session";
+    ui.get("connect").requestSubmit();
+    await settle();
+    assert.equal(ui.run("ui.connected"), true, name);
+    assert.equal(ui.calls[0].init.redirect, "manual", name);
+    input(ui.get("prompt"), "Synthetic private draft");
+    ended = true;
+    await ui.get("refresh").onclick!();
+    assert.equal(ui.get("workspace").hidden, true, name);
+    assert.equal(ui.get("prompt").value, "", name);
+    assert.equal(ui.intervalCallbacks.size, 0, name);
+    assert.equal(ui.reloads(), 1, name);
+  }
+});
+
+test("with a pasted owner token, a rejection locks without reloading", async () => {
+  let rejected = false;
+  const ui = fixture((path) =>
+    path === "state" && rejected
+      ? Response.json({ error: "Unauthorized" }, { status: 401 })
+      : undefined,
+  );
+  await connect(ui);
+  assert.notEqual(ui.calls[0].init.redirect, "manual");
+  rejected = true;
+  await ui.get("refresh").onclick!();
+  assert.equal(ui.get("workspace").hidden, true);
+  assert.equal(ui.reloads(), 0);
 });
 
 test("out-of-order continuity requests do not overwrite a newer panel response", async () => {

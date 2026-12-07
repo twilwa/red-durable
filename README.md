@@ -192,13 +192,23 @@ itself, in the Worker entry and again in the Durable Object:
   `CF_ACCESS_CLIENT_ID`), **and** the existing `BRIDGE_TOKEN` bearer.
 
 No route accepts both kinds of identity. A missing assertion gets 401; any
-invalid one gets 403, with a fixed error body. If any `ACCESS_*` variable is
-set, all five must be valid or every owner and helper request gets 503; Red
-never falls back to the pasted keys. In Access mode the pasted owner key is not
-accepted, and the browser's owner-token field is left blank.
+invalid one gets 403, with a fixed error body. If the signing keys cannot be
+fetched and none are usable, requests still fail closed but get 503 `Access
+verification is unavailable`, so a key outage does not look like a bad
+credential. If any `ACCESS_*` binding exists, even blank, all five must be
+valid or every owner and helper request gets 503; Red never falls back to the
+pasted keys. In Access mode the pasted owner key is not
+accepted, and the browser's owner-token field is left blank. When the Access
+sign-in ends (a login redirect, the login page, or a rejected identity), the
+page locks the workspace and reloads so Access can sign the owner in again.
+
+The endpoint publishes the current and the previous signing key together (the
+previous key stays valid for seven days after a rotation), so the Worker entry
+and the Durable Object accept an assertion signed by either key whenever each
+refreshes its own cache.
 
 **The pasted owner key is for local development only.** With no `ACCESS_*`
-variable set, owner and helper authentication keeps its existing rules and
+binding at all, owner and helper authentication keeps its existing rules and
 status codes.
 
 On the helper's computer, add the service token to the runner environment as

@@ -1297,9 +1297,10 @@ try {
     "PASS Access mode refuses pasted owner and bridge keys without a verified Access identity",
   );
   await stop();
+  // Bindings that exist but are blank mean the deployment expects Access.
   extraVars = [
     ...keyModeVars,
-    ...asVars({ ACCESS_TEAM_DOMAIN: accessVars.ACCESS_TEAM_DOMAIN }),
+    ...asVars(Object.fromEntries(Object.keys(accessVars).map((k) => [k, ""]))),
   ];
   await start();
   assert.deepEqual(await api("state", undefined, { status: 503 }), {
@@ -1315,7 +1316,7 @@ try {
   await start();
   assert.deepEqual((await api("state")).history, historyBeforeGuard);
   console.log(
-    "PASS partial Access settings fail closed; without them the local keys work unchanged",
+    "PASS blank Access bindings fail closed; without them the local keys work unchanged",
   );
   if (process.env.TEST_BROWSER === "true") {
     const { chromium } = await import("playwright-core");

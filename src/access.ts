@@ -6,9 +6,9 @@ import { authorized } from "./security.ts";
  * the Worker checks the Cf-Access-Jwt-Assertion header itself, at the entry
  * point and again inside the Durable Object.
  *
- * Without any ACCESS_* setting the pasted local keys keep working unchanged;
- * that mode is for local development only. Any partial or invalid Access
- * setting fails closed and never falls back to the pasted keys.
+ * Without any ACCESS_* binding the pasted local keys keep working unchanged;
+ * that mode is for local development only. Any partial, blank or invalid Access
+ * binding fails closed and never falls back to the pasted keys.
  */
 export interface AccessEnvironment {
   ACCESS_TEAM_DOMAIN?: string;
@@ -52,13 +52,24 @@ const UNAVAILABLE: AccessDenial = {
   error: "Access configuration is unavailable",
 };
 const FORBIDDEN: AccessDenial = { status: 403, error: "Forbidden" };
+// The signing keys could not be fetched and none are usable: still closed, but
+// not reported as a bad credential.
+const KEYS_UNAVAILABLE: AccessDenial = {
+  status: 503,
+  error: "Access verification is unavailable",
+};
+const UNAVAILABLE_KEYS = "unavailable";
 
 export class AccessConfigError extends Error {}
 
-/** Returns null in local key mode; throws when Access settings are partial or invalid. */
+/**
+ * Returns null in local key mode (no ACCESS_* binding at all). A binding that
+ * exists but is blank means the deployment expects Access, so it throws, as do
+ * partial or invalid settings.
+ */
 export function accessSettings(env: AccessEnvironment): AccessSettings | null {
+  if (ACCESS_KEYS.every((key) => env[key] === undefined)) return null;
   const values = ACCESS_KEYS.map((key) => env[key] ?? "");
-  if (values.every((value) => !value)) return null;
   if (values.some((value) => !value))
     throw new AccessConfigError("Incomplete Access settings");
   const [team, ownerAud, email, bridgeAud, clientId] = values;
@@ -85,6 +96,40 @@ export function accessSettings(env: AccessEnvironment): AccessSettings | null {
     owner: { audience: ownerAud, email: email.toLowerCase() },
     bridge: { audience: bridgeAud, clientId },
   };
+}
+
+/** Reads at most `limit` bytes, abandoning the body as soon as it is exceeded. */
+async function readCapped(
+  response: Response,
+  limit: number,
+): Promise<string | null> {
+  const declared = Number(response.headers.get("Content-Length"));
+  if (Number.isFinite(declared) && declared > limit) {
+    await response.body?.cancel().catch(() => {});
+    return null;
+  }
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) return null;
+      parts.push(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const part of parts) {
+    bytes.set(part, offset);
+    offset += part.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
 }
 
 interface KeySet {
@@ -124,12 +169,15 @@ export class AccessVerifier {
     this.#now = options.now ?? (() => Date.now());
   }
 
-  /** Returns the verified claims, or null for any invalid or unverifiable token. */
+  /**
+   * Returns the verified claims, null for an invalid token, or "unavailable"
+   * when the signing keys cannot be fetched and none are usable.
+   */
   async verify(
     token: string,
     settings: AccessSettings,
     audience: string,
-  ): Promise<Record<string, unknown> | null> {
+  ): Promise<Record<string, unknown> | null | typeof UNAVAILABLE_KEYS> {
     try {
       if (token.length > MAX_ASSERTION) return null;
       const parts = token.split(".");
@@ -144,6 +192,7 @@ export class AccessVerifier {
       const signature = decode(parts[2]);
       const claims = decodeJson(parts[1]);
       const key = await this.#key(settings.certsUrl, header.kid);
+      if (key === UNAVAILABLE_KEYS) return UNAVAILABLE_KEYS;
       if (!key) return null;
       const valid = await crypto.subtle.verify(
         "RSASSA-PKCS1-v1_5",
@@ -170,7 +219,10 @@ export class AccessVerifier {
     }
   }
 
-  async #key(certsUrl: string, kid: string): Promise<CryptoKey | undefined> {
+  async #key(
+    certsUrl: string,
+    kid: string,
+  ): Promise<CryptoKey | undefined | typeof UNAVAILABLE_KEYS> {
     let set = this.#sets.get(certsUrl);
     if (!set) {
       set = { keys: new Map(), fetchedAt: -Infinity, attemptedAt: -Infinity };
@@ -192,7 +244,7 @@ export class AccessVerifier {
       await set.pending;
     }
     // Fail closed: stale keys are not used after a failed refresh.
-    if (this.#now() - set.fetchedAt >= KEY_TTL_MS) return undefined;
+    if (this.#now() - set.fetchedAt >= KEY_TTL_MS) return UNAVAILABLE_KEYS;
     return set.keys.get(kid);
   }
 
@@ -203,9 +255,12 @@ export class AccessVerifier {
         redirect: "manual",
         signal: AbortSignal.timeout(5000),
       });
-      if (response.status !== 200) return;
-      const text = await response.text();
-      if (text.length > MAX_CERTS_BYTES) return;
+      if (response.status !== 200) {
+        await response.body?.cancel().catch(() => {});
+        return;
+      }
+      const text = await readCapped(response, MAX_CERTS_BYTES);
+      if (text === null) return;
       const body = JSON.parse(text) as { keys?: unknown };
       if (!Array.isArray(body.keys)) return;
       const keys = new Map<string, CryptoKey>();
@@ -288,6 +343,7 @@ export async function authorizeRequest(
     settings,
     role === "owner" ? settings.owner.audience : settings.bridge.audience,
   );
+  if (claims === UNAVAILABLE_KEYS) return KEYS_UNAVAILABLE;
   if (!claims) return FORBIDDEN;
   if (role === "owner") {
     // A user identity: the configured email, and never a service-token identity.

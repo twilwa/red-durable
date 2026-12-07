@@ -578,10 +578,12 @@ not against a live Access deployment.
   signature, non-RS256 and malformed tokens refused with a fixed 403 body; a
   missing assertion refused with 401 even when the pasted owner key is present;
   an unknown key ID refetching the key set once, with a cooldown, and accepting
-  the rotated key; an unreachable key endpoint failing closed; cross-origin owner
+  the rotated key; an unreachable, failing, malformed or stale key endpoint
+  failing closed with 503 `Access verification is unavailable` rather than a
+  credential error; an oversized key response abandoned after a few chunks; cross-origin owner
   requests refused; the helper path requiring both the service-token identity and
   the bridge key; owner and service tokens refused on each other's routes, even
-  with overlapping audiences; partial or invalid settings, including a
+  with overlapping audiences; blank, partial or invalid settings, including a
   non-canonical team domain or an audience list, returning 503 without
   falling back; and the unchanged pasted-key mode.
 - `test/bridge.test.ts`: the named User-Agent and the service-token headers
@@ -589,10 +591,13 @@ not against a live Access deployment.
   HTTP redirect to an Access login page not followed and reported by `bridge run`
   as a missing or rejected service token, without printing the secret.
 - `test/ui.test.ts`: a blank owner token connects without an Authorization
-  header.
+  header; with a blank token, a login redirect, the login page's HTML or a
+  rejected identity locks the workspace and reloads the page, while a pasted
+  token's rejection locks without reloading.
 - `npm run test:runtime` (real local workerd): with placeholder Access settings,
   the pasted owner key, the bridge key alone and malformed or unsigned assertions
-  are refused before any signing-key fetch; partial settings return 503; after
+  are refused before any signing-key fetch; Access bindings that exist but are
+  blank return 503; after
   removing them the pasted keys work again on the same persisted state. The
   signed-token cases are not repeated in workerd because that would need a
   network fetch or a test-only key-URL override, which this build does not have.

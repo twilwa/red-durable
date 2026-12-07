@@ -71,7 +71,11 @@ function setError(error) {
 function report(error, generation = client.generation) {
   if (generation !== client.generation || error?.message === "Session changed")
     return;
-  if (error instanceof RedApiError && error.status === 401) {
+  if (error instanceof RedApiError && error.signIn) {
+    lock(false);
+    setError(error);
+    window.location.reload();
+  } else if (error instanceof RedApiError && error.status === 401) {
     lock(false);
     setError(
       "Owner access was rejected. Reconnect with the token configured for this instance, or sign in again through Cloudflare Access.",

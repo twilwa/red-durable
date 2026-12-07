@@ -222,15 +222,74 @@ test("an unknown key id refetches the signing keys once, picking up rotation", a
   assert.equal(state.fetches.length, 3);
 });
 
-test("an unavailable signing-key endpoint fails closed", async () => {
+const KEYS_UNAVAILABLE = {
+  status: 503,
+  error: "Access verification is unavailable",
+};
+test("an unavailable signing-key endpoint fails closed as unavailable, not as bad credentials", async () => {
   await fixtures;
-  const verifier = new AccessVerifier({
-    now: () => NOW,
-    fetcher: async () =>
+  const outages: Record<string, () => Promise<Response>> = {
+    redirect: async () =>
       new Response("nope", {
         status: 302,
         headers: { Location: "https://example.com" },
       }),
+    "server error": async () => new Response("down", { status: 500 }),
+    "network failure": async () => {
+      throw new TypeError("fetch failed");
+    },
+    "malformed body": async () => new Response("not json"),
+  };
+  const token = await sign(primary, ownerClaims());
+  for (const [name, fetcher] of Object.entries(outages)) {
+    const verifier = new AccessVerifier({ now: () => NOW, fetcher });
+    assert.deepEqual(
+      await authorizeRequest(owner(token), env, "owner", verifier),
+      KEYS_UNAVAILABLE,
+      name,
+    );
+    // Still unavailable, without refetching, during the cooldown.
+    assert.deepEqual(
+      await authorizeRequest(helper(token), env, "bridge", verifier),
+      KEYS_UNAVAILABLE,
+      name,
+    );
+  }
+  // Once keys have loaded, a bad assertion is still a plain 403.
+  const { state, verifier } = fakeAccess(() => [primary]);
+  assert.equal(
+    await authorizeRequest(owner(token), env, "owner", verifier),
+    null,
+  );
+  // Stale keys after a failed hourly refresh are unavailable, not forbidden.
+  state.now += 2 * 60 * 60 * 1000;
+  const failing = new AccessVerifier({
+    now: () => state.now,
+    fetcher: async () => new Response("down", { status: 503 }),
+  });
+  assert.deepEqual(
+    await authorizeRequest(owner(token), env, "owner", failing),
+    KEYS_UNAVAILABLE,
+  );
+});
+
+test("an oversized signing-key response is abandoned without reading it all", async () => {
+  await fixtures;
+  let pulled = 0;
+  const chunk = new Uint8Array(16 * 1024).fill(0x20);
+  const verifier = new AccessVerifier({
+    now: () => NOW,
+    fetcher: async () =>
+      new Response(
+        new ReadableStream({
+          pull(controller) {
+            pulled++;
+            if (pulled > 1000) controller.close();
+            else controller.enqueue(chunk);
+          },
+        }),
+        { headers: { "Content-Type": "application/json" } },
+      ),
   });
   assert.deepEqual(
     await authorizeRequest(
@@ -239,7 +298,23 @@ test("an unavailable signing-key endpoint fails closed", async () => {
       "owner",
       verifier,
     ),
-    { status: 403, error: "Forbidden" },
+    KEYS_UNAVAILABLE,
+  );
+  // 64 KiB cap / 16 KiB chunks: it stops a few chunks past the limit.
+  assert.ok(pulled <= 8, `read ${pulled} chunks`);
+  const declared = new AccessVerifier({
+    now: () => NOW,
+    fetcher: async () =>
+      new Response("{}", { headers: { "Content-Length": "10000000" } }),
+  });
+  assert.deepEqual(
+    await authorizeRequest(
+      owner(await sign(primary, ownerClaims())),
+      env,
+      "owner",
+      declared,
+    ),
+    KEYS_UNAVAILABLE,
   );
 });
 
@@ -441,13 +516,24 @@ test("without Access settings the pasted local keys keep their existing rules", 
 
 test("partial or invalid Access settings fail closed instead of falling back", async () => {
   assert.equal(accessSettings({}), null);
-  assert.equal(accessSettings({ ACCESS_TEAM_DOMAIN: "" }), null);
+  assert.equal(accessSettings({ OWNER_TOKEN, BRIDGE_TOKEN }), null);
   const verifier = new AccessVerifier({
     fetcher: async () => {
       throw new Error("misconfiguration must not fetch");
     },
   });
+  const blank = {
+    ACCESS_TEAM_DOMAIN: "",
+    ACCESS_OWNER_AUD: "",
+    ACCESS_OWNER_EMAIL: "",
+    ACCESS_BRIDGE_AUD: "",
+    ACCESS_BRIDGE_CLIENT_ID: "",
+  };
   const partials = [
+    // Bindings that exist but are blank are a deployment expecting Access.
+    blank,
+    { ACCESS_TEAM_DOMAIN: "" },
+    { ACCESS_BRIDGE_CLIENT_ID: "" },
     { ACCESS_TEAM_DOMAIN: TEAM },
     { ...env, ACCESS_BRIDGE_CLIENT_ID: "" },
     { ...env, ACCESS_OWNER_EMAIL: "" },

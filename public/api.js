@@ -4,11 +4,27 @@
  * memory only. No upstream DPI hub, SDK, SSE endpoint or credential storage.
  */
 class RedApiError extends Error {
-  /** @param {string} message @param {number} status */
-  constructor(message, status) {
+  /** @param {string} message @param {number} status @param {boolean} [signIn] */
+  constructor(message, status, signIn = false) {
     super(message);
     this.status = status;
+    /** True when Cloudflare Access must authenticate this tab again. */
+    this.signIn = signIn;
   }
+}
+/**
+ * Behind Access (blank owner token) an ended sign-in shows up as a redirect to
+ * the login page, its HTML, or the Worker rejecting the identity.
+ * @param {Response} response
+ */
+function accessSignInEnded(response) {
+  return (
+    response.type === "opaqueredirect" ||
+    response.redirected ||
+    response.status === 401 ||
+    response.status === 403 ||
+    !(response.headers.get("Content-Type") ?? "").includes("application/json")
+  );
 }
 class RedClient {
   #token = "";
@@ -53,7 +69,17 @@ class RedClient {
         body: data === undefined ? undefined : JSON.stringify(data),
         signal: controller.signal,
         cache: "no-store",
+        // Never follow an Access login redirect into an unreadable page.
+        ...(this.#token ? {} : { redirect: /** @type {const} */ ("manual") }),
       });
+      if (!this.#token && accessSignInEnded(response)) {
+        if (generation !== this.#generation) throw Error("Session changed");
+        throw new RedApiError(
+          "Your Cloudflare Access sign-in has ended. Reloading to sign in again.",
+          401,
+          true,
+        );
+      }
       let value;
       try {
         value = await response.json();
