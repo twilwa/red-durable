@@ -593,7 +593,9 @@ not against a live Access deployment.
 - `test/ui.test.ts`: a blank owner token connects without an Authorization
   header; with a blank token, a login redirect, the login page's HTML or a
   rejected identity locks the workspace and reloads the page, while a pasted
-  token's rejection locks without reloading.
+  token's rejection locks without reloading; an edge HTML error page (502)
+  during refresh keeps the workspace and draft; and a blank token rejected at
+  connect names both sign-in paths without reloading.
 - `npm run test:runtime` (real local workerd): with placeholder Access settings,
   the pasted owner key, the bridge key alone and malformed or unsigned assertions
   are refused before any signing-key fetch; Access bindings that exist but are

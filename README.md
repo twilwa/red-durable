@@ -200,7 +200,9 @@ valid or every owner and helper request gets 503; Red never falls back to the
 pasted keys. In Access mode the pasted owner key is not
 accepted, and the browser's owner-token field is left blank. When the Access
 sign-in ends (a login redirect, the login page, or a rejected identity), the
-page locks the workspace and reloads so Access can sign the owner in again.
+page locks the workspace and reloads so Access can sign the owner in again. An
+edge error page with a failure status is treated as an outage, not as an ended
+sign-in, so the workspace and draft stay.
 
 The endpoint publishes the current and the previous signing key together (the
 previous key stays valid for seven days after a rotation), so the Worker entry
