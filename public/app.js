@@ -74,7 +74,7 @@ function report(error, generation = client.generation) {
   if (error instanceof RedApiError && error.status === 401) {
     lock(false);
     setError(
-      "Owner access was rejected. Reconnect with the token configured for this instance.",
+      "Owner access was rejected. Reconnect with the token configured for this instance, or sign in again through Cloudflare Access.",
     );
   } else setError(error);
 }

@@ -10,10 +10,18 @@ import {
   exchange,
   readBounded,
   executeJob,
+  accessCredentials,
+  BridgeTransportError,
 } from "./protocol.mjs";
 import { createProviderManager } from "./providers.mjs";
 import { startSetupServer } from "./server.mjs";
 
+function authorizationRejected() {
+  return new BridgeTransportError(
+    "BRIDGE_AUTH_REJECTED",
+    "Red rejected the helper's credentials. Check RED_BRIDGE_TOKEN and, behind Cloudflare Access, the CF_ACCESS_CLIENT_ID / CF_ACCESS_CLIENT_SECRET service token.",
+  );
+}
 export async function runBridge({
   command = process.argv[2],
   store: providedStore,
@@ -21,7 +29,7 @@ export async function runBridge({
 } = {}) {
   if (!["login", "run", "serve", "status", "host-info"].includes(command)) {
     console.log(
-      "Usage: node bridge/cli.mjs login|run|serve|status|host-info\nrun/serve require RED_URL, RED_SESSION, RED_BRIDGE_TOKEN. serve also requires a distinct RED_OWNER_TOKEN. Optional RED_BRIDGE_DIR and RED_SETUP_PORT (default 8788). Credentials stay on this machine.",
+      "Usage: node bridge/cli.mjs login|run|serve|status|host-info\nrun/serve require RED_URL, RED_SESSION, RED_BRIDGE_TOKEN. serve also requires a distinct RED_OWNER_TOKEN. Optional RED_BRIDGE_DIR and RED_SETUP_PORT (default 8788). Behind Cloudflare Access, also set CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET (a service token). Credentials stay on this machine.",
     );
     return;
   }
@@ -112,6 +120,7 @@ export async function runBridge({
       return;
     }
     const origin = bridgeEndpoint(env.RED_URL ?? "");
+    const access = accessCredentials(env);
     const session = env.RED_SESSION ?? "default";
     const token = env.RED_BRIDGE_TOKEN;
     if (
@@ -152,9 +161,11 @@ export async function runBridge({
             token,
             "result",
             pending.result,
+            fetch,
+            access,
           );
           if (posted.status === 401 || posted.status === 403)
-            throw new Error("Bridge authorization rejected");
+            throw authorizationRejected();
           if (!posted.ok && posted.status !== 409 && posted.status !== 410)
             throw new Error("Bridge result acknowledgement unavailable");
           await store.write("journal.json", {
@@ -163,11 +174,17 @@ export async function runBridge({
           });
         }
         const modelIds = await manager.catalog();
-        const response = await exchange(origin, session, token, "poll", {
-          modelIds,
-        });
+        const response = await exchange(
+          origin,
+          session,
+          token,
+          "poll",
+          { modelIds },
+          fetch,
+          access,
+        );
         if (response.status === 401 || response.status === 403)
-          throw new Error("Bridge authorization rejected");
+          throw authorizationRejected();
         if (!response.ok) throw new Error("Bridge polling unavailable");
         const data = await readBounded(response);
         if (data.job) {
@@ -184,8 +201,11 @@ export async function runBridge({
           break;
         }
         // Never print exception bodies, which may contain credentials or content.
+        // Transport errors carry fixed, secret-free messages naming the fix.
         console.error(
-          "Bridge connection or provider needs attention. Retrying polling in 30 seconds; inference is never switched or replayed automatically.",
+          error instanceof BridgeTransportError
+            ? `${error.message} Retrying polling in 30 seconds.`
+            : "Bridge connection or provider needs attention. Retrying polling in 30 seconds; inference is never switched or replayed automatically.",
         );
         await sleep(30000, undefined, { signal: abort.signal }).catch(() => {});
       }
@@ -206,7 +226,9 @@ if (
     console.error(
       error?.code === "CREDENTIAL_RECOVERY_REQUIRED"
         ? CREDENTIAL_RECOVERY_MESSAGE
-        : "Bridge stopped. Check configuration, local credentials, and runner.lock; secrets were not logged.",
+        : error instanceof BridgeTransportError
+          ? `Bridge stopped. ${error.message}`
+          : "Bridge stopped. Check configuration, local credentials, and runner.lock; secrets were not logged.",
     );
     process.exitCode = 1;
   });

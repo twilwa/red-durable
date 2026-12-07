@@ -564,3 +564,34 @@ forward. A code rollback also leaves facet database migrations in place, as befo
 Excluded: Pi 1.7/1.8 and agents 0.35, the new sleep/signal/parking APIs, the
 data export, the login screen and any deployment or account work. No live provider
 call, sign-in, deployment, secret or spending was involved.
+
+## Cloudflare Access sign-in checkpoint — 2026-12-07
+
+Source, tests and documentation only. Nothing was deployed, no Access
+application, service token or sign-in was created or used, and no request went
+to Cloudflare. All Access behaviour below was verified against locally
+generated RSA keys and a fake signing-key set served through an injected fetch,
+not against a live Access deployment.
+
+- `test/access.test.ts` (Node, no network): a valid owner token; wrong
+  audience, wrong issuer, expired, not-yet-valid, wrong or missing email, bad
+  signature, non-RS256 and malformed tokens refused with a fixed 403 body; a
+  missing assertion refused with 401 even when the pasted owner key is present;
+  an unknown key ID refetching the key set once, with a cooldown, and accepting
+  the rotated key; an unreachable key endpoint failing closed; cross-origin owner
+  requests refused; the helper path requiring both the service-token identity and
+  the bridge key; owner and service tokens refused on each other's routes, even
+  with overlapping audiences; partial or invalid settings returning 503 without
+  falling back; and the unchanged pasted-key mode.
+- `test/bridge.test.ts`: the named User-Agent and the service-token headers
+  (only when both are set); a half-set token refused at startup; a real local
+  HTTP redirect to an Access login page not followed and reported by `bridge run`
+  as a missing or rejected service token, without printing the secret.
+- `test/ui.test.ts`: a blank owner token connects without an Authorization
+  header.
+- `npm run test:runtime` (real local workerd): with placeholder Access settings,
+  the pasted owner key, the bridge key alone and malformed or unsigned assertions
+  are refused before any signing-key fetch; partial settings return 503; after
+  removing them the pasted keys work again on the same persisted state. The
+  signed-token cases are not repeated in workerd because that would need a
+  network fetch or a test-only key-URL override, which this build does not have.

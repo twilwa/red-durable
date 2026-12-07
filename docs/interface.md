@@ -46,7 +46,10 @@ owner API adapter, checked against `ui/contracts.d.ts` with `tsconfig.ui.json`.
 ## Interaction and privacy guarantees
 
 - Owner credentials remain only in memory. No local/session browser storage,
-  cookies or saved draft persistence is introduced. Lock clears private DOM,
+  cookies or saved draft persistence is introduced. The pasted owner token is
+  for local development; behind Cloudflare Access the field is left blank, no
+  Authorization header is sent, and Access's own sign-in cookie identifies the
+  owner. Lock clears private DOM,
   drafts, state and credentials, and invalidates/aborts old requests.
 - Duplicate sends share an admission guard; retrying unchanged text after a
   failed request reuses its durable request ID. A new draft typed during an

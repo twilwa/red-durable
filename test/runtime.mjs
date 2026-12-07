@@ -1239,6 +1239,84 @@ try {
   console.log(
     "PASS older Pi store refused without owner setting, unchanged, then migrated once with it",
   );
+  // Access mode. Placeholder settings only; every assertion below is rejected
+  // before a signing-key fetch, so the runtime makes no network request. The
+  // signed-token matrix (valid, rotation, wrong claims) is in test/access.test.ts.
+  const accessVars = {
+    ACCESS_TEAM_DOMAIN: "https://red-runtime-fixture.cloudflareaccess.com",
+    ACCESS_OWNER_AUD: "runtime-owner-aud-placeholder",
+    ACCESS_OWNER_EMAIL: "owner@example.com",
+    ACCESS_BRIDGE_AUD: "runtime-bridge-aud-placeholder",
+    ACCESS_BRIDGE_CLIENT_ID: "runtime-placeholder.access",
+  };
+  const asVars = (vars) =>
+    Object.entries(vars).flatMap(([key, value]) => [
+      "--var",
+      `${key}:${value}`,
+    ]);
+  const keyModeVars = extraVars;
+  const unsigned = (alg) =>
+    [{ alg, kid: "k" }, { email: "owner@example.com" }]
+      .map((part) => Buffer.from(JSON.stringify(part)).toString("base64url"))
+      .join(".") + ".c2ln";
+  await stop();
+  extraVars = [...keyModeVars, ...asVars(accessVars)];
+  await start();
+  await api("state", undefined, { status: 401 });
+  await api("state", undefined, {
+    status: 403,
+    headers: { "Cf-Access-Jwt-Assertion": "not-a-jwt" },
+  });
+  await api("state", undefined, {
+    status: 403,
+    headers: { "Cf-Access-Jwt-Assertion": unsigned("HS256") },
+  });
+  const accessDenied = await api("state", undefined, {
+    status: 403,
+    headers: { "Cf-Access-Jwt-Assertion": unsigned("none") },
+  });
+  assert.deepEqual(accessDenied, { error: "Forbidden" });
+  await api(
+    "bridge/poll",
+    { modelIds: [] },
+    { status: 401, headers: { Authorization: `Bearer ${bridgeToken}` } },
+  );
+  await api(
+    "bridge/poll",
+    { modelIds: [] },
+    {
+      status: 403,
+      headers: {
+        Authorization: `Bearer ${bridgeToken}`,
+        "Cf-Access-Jwt-Assertion": "not-a-jwt",
+      },
+    },
+  );
+  assert.equal((await fetch(base + "/health")).status, 200);
+  console.log(
+    "PASS Access mode refuses pasted owner and bridge keys without a verified Access identity",
+  );
+  await stop();
+  extraVars = [
+    ...keyModeVars,
+    ...asVars({ ACCESS_TEAM_DOMAIN: accessVars.ACCESS_TEAM_DOMAIN }),
+  ];
+  await start();
+  assert.deepEqual(await api("state", undefined, { status: 503 }), {
+    error: "Access configuration is unavailable",
+  });
+  await api(
+    "bridge/poll",
+    { modelIds: [] },
+    { status: 503, headers: { Authorization: `Bearer ${bridgeToken}` } },
+  );
+  await stop();
+  extraVars = keyModeVars;
+  await start();
+  assert.deepEqual((await api("state")).history, historyBeforeGuard);
+  console.log(
+    "PASS partial Access settings fail closed; without them the local keys work unchanged",
+  );
   if (process.env.TEST_BROWSER === "true") {
     const { chromium } = await import("playwright-core");
     const browser = await chromium.launch({

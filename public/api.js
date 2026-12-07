@@ -32,6 +32,10 @@ class RedClient {
     for (const controller of this.#requests) controller.abort();
     this.#requests.clear();
   }
+  /** A blank token means Cloudflare Access sign-in authenticates this tab. @returns {Record<string, string>} */
+  #authorization() {
+    return this.#token ? { Authorization: "Bearer " + this.#token } : {};
+  }
   /** @template T @param {string} path @param {object} [data] @returns {Promise<T>} */
   async request(path, data) {
     const generation = this.#generation;
@@ -42,7 +46,7 @@ class RedClient {
       const response = await fetch("/api/" + path, {
         method: data === undefined ? "GET" : "POST",
         headers: {
-          Authorization: "Bearer " + this.#token,
+          ...this.#authorization(),
           "X-Session": this.#session,
           ...(data === undefined ? {} : { "Content-Type": "application/json" }),
         },
@@ -147,7 +151,7 @@ class RedClient {
     return fetch("/api/providers/cancel", {
       method: "POST",
       headers: {
-        Authorization: "Bearer " + this.#token,
+        ...this.#authorization(),
         "X-Session": this.#session,
         "Content-Type": "application/json",
       },

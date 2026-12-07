@@ -11,7 +11,10 @@ import {
   validateJob,
   executeJob,
   classifyError,
+  accessCredentials,
+  BRIDGE_USER_AGENT,
 } from "../bridge/protocol.mjs";
+import packageJson from "../package.json" with { type: "json" };
 const job = () => ({
   id: "job-1",
   leaseToken: "lease-1",
@@ -47,7 +50,81 @@ test("bridge limits destinations, options and response sizes", async () => {
     },
   );
   assert.equal(captured.url, "https://example.com/api/bridge/poll");
-  assert.equal(captured.options.redirect, "error");
+  // Redirects are never followed; they are surfaced as errors (below).
+  assert.equal(captured.options.redirect, "manual");
+  assert.equal(
+    captured.options.headers["User-Agent"],
+    `red-durable-bridge/${packageJson.version}`,
+  );
+  assert.equal(captured.options.headers["CF-Access-Client-Id"], undefined);
+  assert.equal(captured.options.headers["CF-Access-Client-Secret"], undefined);
+});
+test("bridge sends the Access service token only when both parts are configured", async () => {
+  // Placeholder values, never real service-token credentials.
+  const access = accessCredentials({
+    CF_ACCESS_CLIENT_ID: "placeholder-client.access",
+    CF_ACCESS_CLIENT_SECRET: "placeholder-secret",
+  });
+  let headers;
+  await exchange(
+    "https://example.com",
+    "a",
+    "test",
+    "result",
+    {},
+    async (_url, options) => {
+      headers = options.headers;
+      return new Response("{}");
+    },
+    access,
+  );
+  assert.equal(headers["User-Agent"], BRIDGE_USER_AGENT);
+  assert.equal(headers["CF-Access-Client-Id"], "placeholder-client.access");
+  assert.equal(headers["CF-Access-Client-Secret"], "placeholder-secret");
+  assert.equal(headers.Authorization, "Bearer test");
+  assert.equal(accessCredentials({}), null);
+  assert.equal(
+    accessCredentials({ CF_ACCESS_CLIENT_ID: "", CF_ACCESS_CLIENT_SECRET: "" }),
+    null,
+  );
+  for (const partial of [
+    { CF_ACCESS_CLIENT_ID: "placeholder-client.access" },
+    { CF_ACCESS_CLIENT_SECRET: "placeholder-secret" },
+    { CF_ACCESS_CLIENT_ID: "x\r\ny", CF_ACCESS_CLIENT_SECRET: "s" },
+  ])
+    assert.throws(() => accessCredentials(partial), /CF_ACCESS_CLIENT_ID/);
+});
+test("a redirect to the Access login page names the service token, not a generic failure", async () => {
+  const redirecting = (location) => async () =>
+    new Response(null, { status: 302, headers: { Location: location } });
+  await assert.rejects(
+    exchange(
+      "https://example.com",
+      "a",
+      "test",
+      "poll",
+      {},
+      redirecting(
+        "https://example-team.cloudflareaccess.com/cdn-cgi/access/login/example.com",
+      ),
+    ),
+    (error) =>
+      error.code === "ACCESS_LOGIN_REDIRECT" &&
+      /service token/.test(error.message) &&
+      /CF_ACCESS_CLIENT_ID/.test(error.message),
+  );
+  await assert.rejects(
+    exchange(
+      "https://example.com",
+      "a",
+      "test",
+      "poll",
+      {},
+      redirecting("https://elsewhere.example/"),
+    ),
+    (error) =>
+      error.code === "BRIDGE_REDIRECT" && /redirect/i.test(error.message),
+  );
 });
 test("private store locks runners and serializes atomic rotations", async () => {
   const dir = await mkdtemp(join(tmpdir(), "red-bridge-"));
@@ -175,6 +252,30 @@ test("real outbound HTTP protocol posts a bounded inference result without OAuth
     await new Promise((resolve) => server.close(resolve));
   }
 });
+test("a real HTTP Access login redirect stops at the helper with the service-token hint", async () => {
+  const { createServer } = await import("node:http");
+  const seen = [];
+  const server = createServer((req, res) => {
+    seen.push(req.headers["user-agent"]);
+    res.writeHead(302, {
+      Location:
+        "https://example-team.cloudflareaccess.com/cdn-cgi/access/login/red.example",
+    });
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    await assert.rejects(
+      exchange(origin, "session-a", "bridge-only", "poll", {}),
+      (error) => error.code === "ACCESS_LOGIN_REDIRECT",
+    );
+    // The redirect was not followed: only the one request reached the origin.
+    assert.deepEqual(seen, [BRIDGE_USER_AGENT]);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
 test("VM bootstrap preserves target identity and refuses existing staging directories", async () => {
   const root = await mkdtemp(join(tmpdir(), "red-bootstrap-"));
   const target = join(root, "vm");
@@ -237,6 +338,145 @@ test("host-info CLI exposes only stable non-secret identity without OAuth", asyn
     assert.equal(info.agentHostId, `urn:uuid:${info.hostId}`);
     assert.equal(first.stdout, second.stdout);
     await assert.rejects(stat(join(directory, "credentials.json")));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+test("bridge run tells the operator when Access sends it to the login page", async () => {
+  const { spawn } = await import("node:child_process");
+  const { createServer } = await import("node:http");
+  const server = createServer((_req, res) => {
+    res.writeHead(302, {
+      Location:
+        "https://example-team.cloudflareaccess.com/cdn-cgi/access/login/red.example",
+    });
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const root = await mkdtemp(join(tmpdir(), "red-access-cli-"));
+  const secret = "placeholder-secret-must-not-be-printed";
+  const child = spawn(process.execPath, ["bridge/cli.mjs", "run"], {
+    cwd: new URL("..", import.meta.url),
+    env: {
+      ...process.env,
+      RED_URL: `http://127.0.0.1:${server.address().port}`,
+      RED_SESSION: "access-cli",
+      RED_BRIDGE_TOKEN: "test-only-bridge-token-that-is-long-enough",
+      RED_BRIDGE_DIR: join(root, "runtime"),
+      CF_ACCESS_CLIENT_ID: "placeholder-client.access",
+      CF_ACCESS_CLIENT_SECRET: secret,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let output = "";
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("no Access message: " + output)),
+        15000,
+      );
+      const read = (chunk) => {
+        output += chunk;
+        if (/service token is missing or not accepted/.test(output)) {
+          clearTimeout(timer);
+          resolve();
+        }
+      };
+      child.stdout.on("data", read);
+      child.stderr.on("data", read);
+      child.once("exit", () => {
+        clearTimeout(timer);
+        reject(new Error("bridge exited: " + output));
+      });
+    });
+    assert.ok(!output.includes(secret));
+  } finally {
+    child.kill("SIGTERM");
+    await new Promise((resolve) =>
+      child.exitCode === null ? child.once("exit", resolve) : resolve(),
+    );
+    await new Promise((resolve) => server.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+test("bridge run names the service token when Access answers 403 instead of redirecting", async () => {
+  const { spawn } = await import("node:child_process");
+  const { createServer } = await import("node:http");
+  const server = createServer((_req, res) => {
+    res.writeHead(403, { "Content-Type": "text/plain" });
+    res.end("Forbidden");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const root = await mkdtemp(join(tmpdir(), "red-access-403-"));
+  const secret = "placeholder-secret-must-not-be-printed";
+  const child = spawn(process.execPath, ["bridge/cli.mjs", "run"], {
+    cwd: new URL("..", import.meta.url),
+    env: {
+      ...process.env,
+      RED_URL: `http://127.0.0.1:${server.address().port}`,
+      RED_SESSION: "access-cli",
+      RED_BRIDGE_TOKEN: "test-only-bridge-token-that-is-long-enough",
+      RED_BRIDGE_DIR: join(root, "runtime"),
+      CF_ACCESS_CLIENT_ID: "placeholder-client.access",
+      CF_ACCESS_CLIENT_SECRET: secret,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let output = "";
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("no rejection message: " + output)),
+        15000,
+      );
+      const read = (chunk) => {
+        output += chunk;
+        if (/CF_ACCESS_CLIENT_ID \/ CF_ACCESS_CLIENT_SECRET/.test(output)) {
+          clearTimeout(timer);
+          resolve();
+        }
+      };
+      child.stdout.on("data", read);
+      child.stderr.on("data", read);
+      child.once("exit", () => {
+        clearTimeout(timer);
+        reject(new Error("bridge exited: " + output));
+      });
+    });
+    assert.match(output, /rejected the helper's credentials/);
+    assert.ok(!output.includes(secret));
+  } finally {
+    child.kill("SIGTERM");
+    await new Promise((resolve) =>
+      child.exitCode === null ? child.once("exit", resolve) : resolve(),
+    );
+    await new Promise((resolve) => server.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+test("bridge run refuses a half-configured Access service token at startup", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const root = await mkdtemp(join(tmpdir(), "red-access-half-"));
+  try {
+    const result = spawnSync(process.execPath, ["bridge/cli.mjs", "run"], {
+      cwd: new URL("..", import.meta.url),
+      env: {
+        ...process.env,
+        RED_URL: "http://127.0.0.1:9",
+        RED_SESSION: "access-cli",
+        RED_BRIDGE_TOKEN: "test-only-bridge-token-that-is-long-enough",
+        RED_BRIDGE_DIR: join(root, "runtime"),
+        CF_ACCESS_CLIENT_ID: "placeholder-client.access",
+        CF_ACCESS_CLIENT_SECRET: "",
+      },
+      encoding: "utf8",
+      timeout: 15000,
+    });
+    assert.equal(result.status, 1);
+    assert.match(
+      result.stderr,
+      /CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET/,
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }

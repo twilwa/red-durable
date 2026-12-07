@@ -5,6 +5,15 @@ BRIDGE_TOKEN=""
 # No model API key is required for the subscription bridge.
 # npm run bridge:dev privately reuses these two tokens for the local setup UI.
 
+# Optional hosted sign-in through Cloudflare Access. Leave all blank for local
+# development with the pasted owner key above. If any is set, all must be set,
+# and the pasted owner key is no longer accepted. See README.
+ACCESS_TEAM_DOMAIN=""
+ACCESS_OWNER_AUD=""
+ACCESS_OWNER_EMAIL=""
+ACCESS_BRIDGE_AUD=""
+ACCESS_BRIDGE_CLIENT_ID=""
+
 # One-way. Leave "false" unless you have backed up .wrangler/state and want this
 # build to migrate a store written by the earlier Pi 1.3.0 build. See README.
 ALLOW_PI_STORE_UPGRADE="false"

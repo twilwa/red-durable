@@ -511,6 +511,25 @@ test("owner client keeps credentials in headers and rejects responses after a se
   await rejected;
 });
 
+test("behind Access sign-in a blank owner token sends no Authorization header", async () => {
+  const ui = fixture();
+  ui.get("token").value = "";
+  ui.get("session").value = "fixture-session";
+  ui.get("connect").requestSubmit();
+  await settle();
+  assert.equal(ui.run("ui.connected"), true);
+  const first = ui.calls.find((call) => call.path === "state")!;
+  assert.deepEqual(JSON.parse(JSON.stringify(first.init.headers)), {
+    "X-Session": "fixture-session",
+  });
+  const html = readFileSync(
+    new URL("../public/index.html", import.meta.url),
+    "utf8",
+  );
+  const tokenInput = /<input\s+id="token"[^>]*>/.exec(html)?.[0] ?? "";
+  assert.ok(tokenInput && !/\brequired\b/.test(tokenInput));
+});
+
 test("connect opens the conversation, clears the token input, and lock erases private UI and drafts", async () => {
   const ui = fixture((path) =>
     path === "state"
