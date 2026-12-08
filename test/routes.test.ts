@@ -30,18 +30,19 @@ test("the helper prefix reaches only its two POST routes", () => {
     "/api/bridge/poll/",
     "/api/bridge/poll/extra",
     "/api/bridge/state",
-    "/api/bridge/../state",
     "/api/bridge/POLL",
   ])
     assert.equal(
       refuseUnsupportedRequest(at(path, { method: "POST" }))?.status,
-      // "/api/bridge/../state" normalizes to an owner route, which passes here
-      // and is left to the owner check.
-      new URL("https://x" + path).pathname.startsWith("/api/bridge/")
-        ? 404
-        : undefined,
+      404,
       path,
     );
+  // URL parsing normalizes this to the owner route /api/state, which passes
+  // here and is left to the owner check.
+  assert.equal(
+    refuseUnsupportedRequest(at("/api/bridge/../state", { method: "POST" })),
+    null,
+  );
 });
 
 test("WebSocket upgrades are refused on every route, including the helper's", () => {

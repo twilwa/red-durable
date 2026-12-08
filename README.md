@@ -166,10 +166,10 @@ checked-in `ACCESS_REQUIRED="true"`: if the Access settings below are ever
 missing (for example after a deploy that dropped them), every owner and helper
 request gets 503 instead of accepting the pasted keys.
 
-Set these five as variables on the hosted Worker in the Cloudflare dashboard
-(placeholders shown; use your own values). `keep_vars: true` in
-`wrangler.jsonc` keeps dashboard-managed variables across deploys; without it a
-deploy replaces them with the file's:
+Set these five as Secret-type variables on the hosted Worker in the Cloudflare
+dashboard (Worker > Settings > Variables and Secrets; placeholders shown, use
+your own values). Secrets survive deploys; plain dashboard variables would be
+replaced by the file's on the next deploy:
 
 ```text
 ACCESS_TEAM_DOMAIN="https://<team>.cloudflareaccess.com"
