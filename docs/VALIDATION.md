@@ -602,7 +602,13 @@ not against a live Access deployment.
   cached key still accepted), a key document with no usable key (503) and
   non-finite `exp`/`nbf` (403). `test/routes.test.ts` covers the route
   guard: any upgrade refused, and only `POST /api/bridge/poll` and
-  `POST /api/bridge/result` under the helper prefix.
+  `POST /api/bridge/result` under the helper prefix. A key document whose only
+  RSA key has an empty key ID is unusable: 503 with a cold cache, and with a
+  warm cache the miss is 503 while the cached key still authenticates. The
+  workerd hosted-marker stage runs the real `--env hosted` target with no
+  override, and unauthenticated refused helper requests get the Worker guard's
+  405/400 rather than 401. Removing the hosted marker or the Worker guard makes
+  those stages fail (200 and 401).
 - `npm run test:runtime` (real local workerd): with placeholder Access settings,
   the pasted owner key, the bridge key alone and malformed or unsigned assertions
   are refused before any signing-key fetch; Access bindings that exist but are

@@ -293,7 +293,9 @@ export class AccessVerifier {
         if (
           !jwk ||
           jwk.kty !== "RSA" ||
+          // Same rule as the assertion header: a key nothing can select is unusable.
           typeof jwk.kid !== "string" ||
+          !jwk.kid ||
           typeof jwk.n !== "string" ||
           typeof jwk.e !== "string" ||
           (jwk.alg !== undefined && jwk.alg !== "RS256") ||

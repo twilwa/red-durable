@@ -243,6 +243,9 @@ test("an unavailable signing-key endpoint fails closed as unavailable, not as ba
     "empty key set": async () => Response.json({ keys: [] }),
     "no usable keys": async () =>
       Response.json({ keys: [{ kid: "x", kty: "EC", crv: "P-256" }] }),
+    // Importable RSA material that no assertion can ever select.
+    "empty key id": async () =>
+      Response.json({ keys: [{ ...primary.jwk, kid: "" }] }),
   };
   const token = await sign(primary, ownerClaims());
   for (const [name, fetcher] of Object.entries(outages)) {
@@ -311,6 +314,37 @@ test("a warm cache that fails to refresh for a new key reports unavailable and k
   assert.deepEqual(
     await authorizeRequest(owner(next), env, "owner", verifier),
     { status: 403, error: "Forbidden" },
+  );
+});
+
+test("a refreshed document with only unselectable keys keeps the warm cache and reports unavailable", async () => {
+  await fixtures;
+  let published: Record<string, unknown>[] = [primary.jwk];
+  let fetches = 0;
+  let now = NOW;
+  const verifier = new AccessVerifier({
+    now: () => now,
+    fetcher: async () => {
+      fetches++;
+      return Response.json({ keys: published });
+    },
+  });
+  const current = await sign(primary, ownerClaims());
+  assert.equal(
+    await authorizeRequest(owner(current), env, "owner", verifier),
+    null,
+  );
+  published = [{ ...rotated.jwk, kid: "" }];
+  now += 60_000;
+  const next = await sign(rotated, ownerClaims());
+  assert.deepEqual(
+    await authorizeRequest(owner(next), env, "owner", verifier),
+    KEYS_UNAVAILABLE,
+  );
+  assert.equal(fetches, 2);
+  assert.equal(
+    await authorizeRequest(owner(current), env, "owner", verifier),
+    null,
   );
 });
 

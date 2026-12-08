@@ -423,6 +423,10 @@ try {
     (await fetch(base + "/api/bridge/poll", { headers: helperHeaders })).status,
     405,
   );
+  // Without any credential the Worker's own guard still answers first: these
+  // would be 401 if the request reached the credential check.
+  assert.equal((await fetch(base + "/api/bridge/poll")).status, 405);
+  assert.equal(await upgradeStatus(base + "/api/bridge/poll"), 400);
   assert.equal(
     (
       await fetch(base + "/api/bridge/state", {
@@ -1357,10 +1361,10 @@ try {
   console.log(
     "PASS Access mode refuses pasted owner and bridge keys without a verified Access identity",
   );
-  // The hosted target's checked-in marker with every Access binding gone (a
-  // redeploy that dropped them) and otherwise valid local keys: still closed.
+  // The real hosted target (its checked-in marker, no override) with every
+  // Access binding gone and otherwise valid local keys: still closed.
   await stop();
-  extraVars = [...keyModeVars, ...asVars({ ACCESS_REQUIRED: "true" })];
+  extraVars = [...keyModeVars, "--env", "hosted"];
   await start();
   assert.deepEqual(await api("state", undefined, { status: 503 }), {
     error: "Access configuration is unavailable",
