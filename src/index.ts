@@ -64,9 +64,11 @@ import {
 import { ReleaseManager, DEFAULT_BEHAVIOR_SOURCE } from "./releases";
 import { assertPiStoreOpenable } from "./pi-store";
 import { authorized, body, json, string } from "./security";
+import { authorizeRequest, type AccessEnvironment } from "./access";
+import { refuseUnsupportedRequest, HELPER_PREFIX } from "./routes";
 export { CodemodeRuntime } from "@cloudflare/codemode";
 
-interface Env extends DiscordEnvironment {
+interface Env extends DiscordEnvironment, AccessEnvironment {
   RED: DurableObjectNamespace<RedAgent>;
   LOADER: WorkerLoader;
   ASSETS: Fetcher;
@@ -901,6 +903,16 @@ export class RedAgent extends Agent<Env> {
     });
     return json(receipt, 202);
   }
+  /**
+   * The object's actual entry point. Unsupported transports and helper routes
+   * are refused here, before the Agents SDK routes anything (including its
+   * WebSocket and framework handlers) or onRequest runs.
+   */
+  async fetch(request: Request): Promise<Response> {
+    const refused = refuseUnsupportedRequest(request);
+    if (refused) return json({ error: refused.error }, refused.status);
+    return super.fetch(request);
+  }
   async onRequest(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
     if (path.startsWith("/api/discord/")) {
@@ -954,12 +966,8 @@ export class RedAgent extends Agent<Env> {
       }
     }
     if (path.startsWith("/api/bridge/")) {
-      if (
-        !this.env.BRIDGE_TOKEN ||
-        this.env.BRIDGE_TOKEN === this.env.OWNER_TOKEN ||
-        !(await authorized(request, this.env.BRIDGE_TOKEN))
-      )
-        return json({ error: "Unauthorized bridge" }, 401);
+      const denied = await authorizeRequest(request, this.env, "bridge");
+      if (denied) return json({ error: denied.error }, denied.status);
       try {
         if (request.method === "POST" && path === "/api/bridge/poll") {
           const b = await body(request);
@@ -1005,8 +1013,8 @@ export class RedAgent extends Agent<Env> {
         );
       }
     }
-    if (!(await authorized(request, this.env.OWNER_TOKEN)))
-      return json({ error: "Unauthorized" }, 401);
+    const denied = await authorizeRequest(request, this.env, "owner");
+    if (denied) return json({ error: denied.error }, denied.status);
     try {
       if (request.method === "GET" && path === "/api/experiments")
         return json(this.experiments.status());
@@ -1345,6 +1353,8 @@ export class RedAgent extends Agent<Env> {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    const refused = refuseUnsupportedRequest(request);
+    if (refused) return json({ error: refused.error }, refused.status);
     if (url.pathname === "/health")
       return json({ ok: true, service: "red-durable" });
     if (url.pathname.startsWith("/api/")) {
@@ -1365,16 +1375,14 @@ export default {
           return json({ error: "Discord configuration is unavailable" }, 503);
         }
       }
-      const bridge = url.pathname.startsWith("/api/bridge/");
-      if (bridge && (!env.BRIDGE_TOKEN || env.BRIDGE_TOKEN === env.OWNER_TOKEN))
-        return json({ error: "Unauthorized bridge" }, 401);
-      if (
-        !(await authorized(
-          request,
-          bridge ? env.BRIDGE_TOKEN : env.OWNER_TOKEN,
-        ))
-      )
-        return json({ error: "Unauthorized" }, 401);
+      // Owner routes and helper routes never share a credential. In Access mode
+      // each needs its own verified Access identity (see src/access.ts).
+      const denied = await authorizeRequest(
+        request,
+        env,
+        url.pathname.startsWith(HELPER_PREFIX) ? "bridge" : "owner",
+      );
+      if (denied) return json({ error: denied.error }, denied.status);
       const session = request.headers.get("X-Session") ?? "default";
       if (!/^[a-zA-Z0-9_-]{1,64}$/.test(session))
         return json({ error: "Invalid session" }, 400);

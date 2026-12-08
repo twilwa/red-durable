@@ -46,16 +46,16 @@
         <form id="connect" class="login-card">
           <h2>Connect to your space</h2>
           <p>
-            Use the owner token configured for this red instance. It stays in
-            this tab’s memory.
+            For local development, use the owner token configured for this red
+            instance. It stays in this tab’s memory. When this instance is
+            behind a Cloudflare Access sign-in, leave it blank.
           </p>
-          <label for="token">Owner token</label
+          <label for="token">Owner token (local development)</label
           ><input
             id="token"
             type="password"
             autocomplete="off"
             placeholder="Enter privately here"
-            required
           />
           <details class="session-options">
             <summary>Session settings</summary>

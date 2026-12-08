@@ -80,7 +80,7 @@ No test signs in, invokes a paid model, or deploys resources. `build` is a Wrang
 
 Some restricted Linux hosts cannot enumerate network interfaces. For that specific test-host limitation, use `TEST_LOOPBACK_ONLY=true npm run test:runtime`; the test helper declares only the loopback interface for Wrangler and binds locally. This is not required on a normal workstation.
 
-For an authenticated local UI, copy `.dev.vars.example` to `.dev.vars` and privately fill two **different**, random credentials of at least 32 characters. Blank values intentionally fail closed. The owner token stays in the browser tab's memory rather than persistent browser storage. Never paste credentials into chat or commit them. Without a subscription bridge, model execution remains unavailable; local tests remain runnable.
+For an authenticated local UI, copy `.dev.vars.example` to `.dev.vars` and privately fill two **different**, random credentials of at least 32 characters. The pasted owner token is for local development only; a hosted build uses [Cloudflare Access](#hosted-behind-cloudflare-access). Blank values intentionally fail closed. The owner token stays in the browser tab's memory rather than persistent browser storage. Never paste credentials into chat or commit them. Without a subscription bridge, model execution remains unavailable; local tests remain runnable.
 
 ## Upgrading an existing store
 
@@ -145,9 +145,114 @@ separate bot. See [discord-transport.md](docs/discord-transport.md) for the
 security boundary, staged setup and unverified live cutover steps. No Discord
 account or channel has been connected by this source change.
 
+## Hosted behind Cloudflare Access
+
+A hosted Red can sit behind a Cloudflare Access sign-in while the model helper
+keeps running on the owner's own computer. This is source and tests only;
+nothing has been deployed or signed in, and validation used a locally generated
+fake signing-key set, not a live Access deployment.
+
+Create two Access applications for the Worker's hostname:
+
+1. **Red** — the whole hostname, with an Allow policy whose only include rule is
+   the owner's email address.
+2. **Red helper** — the path `<host>/api/bridge/`, with a **Service Auth** policy
+   for one service token. Access applies the more specific path, so the helper
+   path is governed by the service token rather than the owner's sign-in.
+
+Deploy the `hosted` environment of `wrangler.jsonc`, not the top-level target,
+which stays unmarked for local development. The hosted target carries a
+checked-in `ACCESS_REQUIRED="true"`: if the Access settings below are ever
+missing (for example after a deploy that dropped them), every owner and helper
+request gets 503 instead of accepting the pasted keys.
+
+Set these five as Secret-type variables on the hosted Worker in the Cloudflare
+dashboard (Worker > Settings > Variables and Secrets; placeholders shown, use
+your own values). Secrets survive deploys; plain dashboard variables would be
+replaced by the file's on the next deploy:
+
+```text
+ACCESS_TEAM_DOMAIN="https://<team>.cloudflareaccess.com"
+ACCESS_OWNER_AUD="<aud of the Red application>"
+ACCESS_OWNER_EMAIL="<owner email>"
+ACCESS_BRIDGE_AUD="<aud of the Red helper application>"
+ACCESS_BRIDGE_CLIENT_ID="<service token client id>"
+```
+
+`ACCESS_TEAM_DOMAIN` must be written exactly as shown: `https://`, the team
+name in lowercase, and no trailing slash. Each `*_AUD` variable holds one
+audience tag, and the two must differ. Any other spelling is refused as invalid
+configuration rather than corrected.
+
+With static assets and `run_worker_first`, the Worker does not receive an
+already-verified identity, so it checks the `Cf-Access-Jwt-Assertion` header
+itself, in the Worker entry and again in the Durable Object:
+
+- before any credential check, at both layers: Red uses no WebSockets, so any
+  upgrade request is refused, and under `/api/bridge/` only
+  `POST /api/bridge/poll` and `POST /api/bridge/result` exist. The Durable
+  Object applies this at its own entry, before the Agents SDK routes anything;
+- RS256 signature from the team's keys at
+  `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, cached for an hour
+  and refetched on an unknown key ID (rotation), at most once every 30 seconds;
+- exact issuer, an audience matching the application, and `exp`/`nbf` with 60
+  seconds of clock leeway;
+- owner routes: an `email` claim equal to `ACCESS_OWNER_EMAIL`
+  (case-insensitive) and no service-token identity; requests from another
+  origin are refused;
+- helper routes (`/api/bridge/*`): a service-token identity whose `common_name`
+  is `ACCESS_BRIDGE_CLIENT_ID` (the same value as the helper's
+  `CF_ACCESS_CLIENT_ID`), **and** the existing `BRIDGE_TOKEN` bearer.
+
+No route accepts both kinds of identity. A missing assertion gets 401; any
+invalid one gets 403, with a fixed error body. If the signing keys cannot be
+fetched and none are usable (including a key document with no usable key, or
+a failed refresh for a key ID the cache has not seen while older keys are still
+cached, which keep working), requests still fail closed but get 503 `Access
+verification is unavailable`, so a key outage does not look like a bad
+credential. If any `ACCESS_*` binding exists, even blank, all five must be
+valid or every owner and helper request gets 503; Red never falls back to the
+pasted keys. In Access mode the pasted owner key is not
+accepted, and the browser's owner-token field is left blank. When the Access
+sign-in ends (a login redirect, the login page, or a rejected identity), the
+page locks the workspace and reloads so Access can sign the owner in again. An
+edge error page with a failure status is treated as an outage, not as an ended
+sign-in, so the workspace and draft stay.
+
+The endpoint publishes the current and the previous signing key together (the
+previous key stays valid for seven days after a rotation), so the Worker entry
+and the Durable Object accept an assertion signed by either key whenever each
+refreshes its own cache.
+
+At cutover, remove any owner key left on the hosted Worker from an earlier
+setup; the hosted target never accepts it:
+
+```sh
+cf workers secrets list --worker <hosted worker name>
+cf workers secrets delete OWNER_TOKEN --worker <hosted worker name>
+```
+
+**The pasted owner key is for local development only.** With no `ACCESS_*`
+binding at all, owner and helper authentication keeps its existing rules and
+status codes.
+
+On the helper's computer, add the service token to the runner environment as
+`CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` (both or neither). The
+helper names itself with a `red-durable-bridge/<version>` User-Agent rather
+than a default library agent, which workers.dev's Browser Integrity Check can
+reject (not verified against a live deployment). It still refuses redirects; a
+redirect to the Access login page stops the request with a message that the
+service token is missing or not accepted, and a 401 or 403 is reported as
+rejected bridge or service-token credentials.
+
+Not covered by this mode: the local `bridge:serve` conversation proxy forwards
+owner requests with the pasted owner key, so it cannot reach an Access-protected
+Red (use the hosted page for conversation), and the optional Discord relay's
+routes are unchanged.
+
 ## Deployment preparation
 
-The default target is `wrangler.jsonc`: one SQLite-backed Durable Object class, static assets and Worker Loader. No Cloudflare account ID or credentials are included. Review the name, account, resource availability and costs before deployment.
+The default target is `wrangler.jsonc`: one SQLite-backed Durable Object class, static assets and Worker Loader. Its `hosted` environment deploys the same code as a separate Worker (`red-durable-hosted`, with its own Durable Object storage) marked to require Cloudflare Access (see [Hosted behind Cloudflare Access](#hosted-behind-cloudflare-access)); `npm run build` dry-runs both. No Cloudflare account ID or credentials are included. Review the name, account, resource availability and costs before deployment.
 
 The owner must configure secrets and authorize deployment in their own account. Existing Wrangler authentication on another computer is not automatically available here. The optional container configuration is separate and is not enabled by the default target.
 

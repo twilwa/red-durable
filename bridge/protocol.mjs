@@ -1,4 +1,65 @@
+import packageJson from "../package.json" with { type: "json" };
 export const MAX_BYTES = 512 * 1024;
+// A named client, so edge checks that reject default library agents let the helper through.
+export const BRIDGE_USER_AGENT = `red-durable-bridge/${packageJson.version}`;
+/** Errors whose fixed messages are safe to show the operator; they never carry secrets. */
+export class BridgeTransportError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+/**
+ * Cloudflare Access service-token headers for a hosted Red. Both values or
+ * neither; a half-configured token fails at startup instead of at the edge.
+ */
+export function accessCredentials(env) {
+  const id = env.CF_ACCESS_CLIENT_ID ?? "";
+  const secret = env.CF_ACCESS_CLIENT_SECRET ?? "";
+  if (!id && !secret) return null;
+  if (!id || !secret || /[\r\n]/.test(id + secret))
+    throw new BridgeTransportError(
+      "ACCESS_CONFIG",
+      "Set both CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET, or neither",
+    );
+  return { id, secret };
+}
+/** Headers every helper request to Red carries. */
+export function clientHeaders(access = null) {
+  return {
+    "User-Agent": BRIDGE_USER_AGENT,
+    ...(access
+      ? {
+          "CF-Access-Client-Id": access.id,
+          "CF-Access-Client-Secret": access.secret,
+        }
+      : {}),
+  };
+}
+/** Redirects are never followed. Name the likely cause without echoing the location. */
+export function refuseRedirect(response) {
+  if (response.status < 300 || response.status > 399) return response;
+  let location;
+  try {
+    location = new URL(
+      response.headers.get("Location") ?? "",
+      "http://x.invalid",
+    );
+  } catch {}
+  if (
+    location &&
+    (location.hostname.endsWith(".cloudflareaccess.com") ||
+      location.pathname.startsWith("/cdn-cgi/access/"))
+  )
+    throw new BridgeTransportError(
+      "ACCESS_LOGIN_REDIRECT",
+      "Red's Cloudflare Access login redirected the helper: the service token is missing or not accepted. Set CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET for a token the helper application's Service Auth policy allows.",
+    );
+  throw new BridgeTransportError(
+    "BRIDGE_REDIRECT",
+    "Red answered the helper with a redirect, which is refused. Check that RED_URL is the exact Worker origin.",
+  );
+}
 export function bridgeEndpoint(value) {
   const url = new URL(value);
   if (
@@ -150,23 +211,26 @@ export async function exchange(
   path,
   payload,
   fetcher = fetch,
+  access = null,
 ) {
   if (!["poll", "result"].includes(path))
     throw new Error("Unknown bridge route");
   const body = JSON.stringify(payload);
   if (Buffer.byteLength(body) > MAX_BYTES)
     throw new Error("Bridge payload exceeded limit");
-  return fetcher(`${origin}/api/bridge/${path}`, {
+  const response = await fetcher(`${origin}/api/bridge/${path}`, {
     method: "POST",
     headers: {
+      ...clientHeaders(access),
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
       "X-Session": session,
     },
     body,
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(15000),
   });
+  return refuseRedirect(response);
 }
 // Journal first, infer once, then persist the exact result. A crash mid-inference does not
 // silently repeat a potentially charged generation. Expired leases are rejected server-side.

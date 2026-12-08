@@ -72,7 +72,9 @@ that separate operation.
 `RED_URL`. Provider setup requests terminate locally. Exact Host, Origin, owner
 credential and session checks guard the local API; it exposes no CORS interface,
 remote bind address or bridge/Discord capability to the browser. Do not expose
-this port with a tunnel or public reverse proxy.
+this port with a tunnel or public reverse proxy. Because `serve` forwards with
+the pasted owner key, it cannot reach a Red that requires Cloudflare Access
+sign-in; the helper's own `/api/bridge/` traffic is unaffected.
 
 ## ChatGPT
 

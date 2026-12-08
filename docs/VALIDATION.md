@@ -564,3 +564,62 @@ forward. A code rollback also leaves facet database migrations in place, as befo
 Excluded: Pi 1.7/1.8 and agents 0.35, the new sleep/signal/parking APIs, the
 data export, the login screen and any deployment or account work. No live provider
 call, sign-in, deployment, secret or spending was involved.
+
+## Cloudflare Access sign-in checkpoint — 2026-12-07
+
+Source, tests and documentation only. Nothing was deployed, no Access
+application, service token or sign-in was created or used, and no request went
+to Cloudflare. All Access behaviour below was verified against locally
+generated RSA keys and a fake signing-key set served through an injected fetch,
+not against a live Access deployment.
+
+- `test/access.test.ts` (Node, no network): a valid owner token; wrong
+  audience, wrong issuer, expired, not-yet-valid, wrong or missing email, bad
+  signature, non-RS256 and malformed tokens refused with a fixed 403 body; a
+  missing assertion refused with 401 even when the pasted owner key is present;
+  an unknown key ID refetching the key set once, with a cooldown, and accepting
+  the rotated key; an unreachable, failing, malformed or stale key endpoint
+  failing closed with 503 `Access verification is unavailable` rather than a
+  credential error; an oversized key response abandoned after a few chunks; cross-origin owner
+  requests refused; the helper path requiring both the service-token identity and
+  the bridge key; owner and service tokens refused on each other's routes, even
+  with overlapping audiences; blank, partial or invalid settings, including a
+  non-canonical team domain or an audience list, returning 503 without
+  falling back; and the unchanged pasted-key mode.
+- `test/bridge.test.ts`: the named User-Agent and the service-token headers
+  (only when both are set); a half-set token refused at startup; a real local
+  HTTP redirect to an Access login page not followed and reported by `bridge run`
+  as a missing or rejected service token, without printing the secret.
+- `test/ui.test.ts`: a blank owner token connects without an Authorization
+  header; with a blank token, a login redirect, the login page's HTML or a
+  rejected identity locks the workspace and reloads the page, while a pasted
+  token's rejection locks without reloading; an edge HTML error page (502)
+  during refresh keeps the workspace and draft; and a blank token rejected at
+  connect names both sign-in paths without reloading.
+- Review follow-up: `test/access.test.ts` also covers the hosted
+  `ACCESS_REQUIRED` marker refusing valid local keys with no Access settings
+  (503), a warm key cache whose refresh for a new key ID fails (503, with the
+  cached key still accepted), a key document with no usable key (503) and
+  non-finite `exp`/`nbf` (403). `test/routes.test.ts` covers the route
+  guard: any upgrade refused, and only `POST /api/bridge/poll` and
+  `POST /api/bridge/result` under the helper prefix. A key document whose only
+  RSA key has an empty key ID is unusable: 503 with a cold cache, and with a
+  warm cache the miss is 503 while the cached key still authenticates. The
+  workerd hosted-marker stage runs the real `--env hosted` target with no
+  override, and unauthenticated refused helper requests get the Worker guard's
+  405/400 rather than 401. Removing the hosted marker or the Worker guard makes
+  those stages fail (200 and 401).
+- `npm run test:runtime` (real local workerd): with placeholder Access settings,
+  the pasted owner key, the bridge key alone and malformed or unsigned assertions
+  are refused before any signing-key fetch; Access bindings that exist but are
+  blank return 503, and so does the hosted marker with no Access settings and
+  valid local keys; after removing them the pasted keys work again on the same
+  persisted state. With valid helper and owner keys, the Worker refuses
+  WebSocket upgrades (400), `GET /api/bridge/poll` (405) and other helper-prefix
+  routes (404). A test-only fixture Worker (`test/fixtures/do-entry/`) forwards
+  requests straight to the Durable Object, and the object's own entry refuses the
+  same requests before the Agents SDK routes them, while still applying its own
+  helper credential check. Without that entry check the object accepted the
+  upgrade (101). The
+  signed-token cases are not repeated in workerd because that would need a
+  network fetch or a test-only key-URL override, which this build does not have.

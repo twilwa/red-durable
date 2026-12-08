@@ -1,0 +1,15 @@
+// Test-only configuration for test/fixtures/do-entry/worker.ts. Local
+// `wrangler dev` from test/runtime.mjs only; never deployed.
+{
+  "name": "red-durable-do-entry-fixture",
+  "main": "worker.ts",
+  "compatibility_date": "2026-10-09",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [{ "name": "RED", "class_name": "RedAgent" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RedAgent"] }],
+  "worker_loaders": [{ "binding": "LOADER" }],
+  "vars": { "MODEL_ID": "gpt-4.1-mini", "SUMMARY_MODEL_ID": "gpt-4.1-mini" },
+  "observability": { "enabled": false },
+}
