@@ -58,7 +58,8 @@ separate review flow; bootstrap never activates it automatically.
 
 ## Owner API
 
-All routes require the existing owner bearer authentication (including origin
+All routes require the existing owner authentication (the pasted owner bearer
+locally, or the owner's Cloudflare Access sign-in when hosted; including origin
 checks) both at the Worker and Durable Object. Bridge/relay credentials cannot
 use them. Model memory and observations cannot configure or start bootstrap.
 
