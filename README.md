@@ -252,7 +252,7 @@ routes are unchanged.
 
 ## Deployment preparation
 
-The default target is `wrangler.jsonc`: one SQLite-backed Durable Object class, static assets and Worker Loader. Its `hosted` environment is the same Worker marked to require Cloudflare Access (see [Hosted behind Cloudflare Access](#hosted-behind-cloudflare-access)); `npm run build` dry-runs both. No Cloudflare account ID or credentials are included. Review the name, account, resource availability and costs before deployment.
+The default target is `wrangler.jsonc`: one SQLite-backed Durable Object class, static assets and Worker Loader. Its `hosted` environment deploys the same code as a separate Worker (`red-durable-hosted`, with its own Durable Object storage) marked to require Cloudflare Access (see [Hosted behind Cloudflare Access](#hosted-behind-cloudflare-access)); `npm run build` dry-runs both. No Cloudflare account ID or credentials are included. Review the name, account, resource availability and costs before deployment.
 
 The owner must configure secrets and authorize deployment in their own account. Existing Wrangler authentication on another computer is not automatically available here. The optional container configuration is separate and is not enabled by the default target.
 
